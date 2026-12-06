@@ -492,10 +492,11 @@ QToolButton:pressed, QToolButton:checked {{
 }}
 QToolButton:focus {{ border: {focus_width} solid {focus_ring}; padding: 3px 7px; }}
 QToolButton[pointerFocus="true"]:focus {{ border-color: transparent; }}
-/* The "Default" marker on an email or phone row: filled solid when this is the default, so it reads at a glance. */
-QToolButton[defaultMarker="true"] {{ border: 1px solid {border}; padding: 3px 8px; }}
+/* The "Default" marker on an email or phone row: an icon alone (the value needs the room), filled solid when
+   this is the default, so it reads at a glance; its words are the tooltip and the accessible name. */
+QToolButton[defaultMarker="true"] {{ border: 1px solid {border}; padding: 3px; }}
 QToolButton[defaultMarker="true"]:checked {{ background: {accent}; color: {accent_on}; border-color: {accent}; font-weight: {weight_semibold}; }}
-QToolButton[defaultMarker="true"]:focus {{ border: {focus_width} solid {focus_ring}; padding: 2px 7px; }}
+QToolButton[defaultMarker="true"]:focus {{ border: {focus_width} solid {focus_ring}; padding: 2px; }}
 QToolButton[defaultMarker="true"][pointerFocus="true"]:focus {{ border-color: {border}; }}
 QToolButton[defaultMarker="true"][pointerFocus="true"]:checked:focus {{ border-color: {accent}; }}
 /* Icon-only toggles on the Search toolbar (202626160950 §3e): a 28px square

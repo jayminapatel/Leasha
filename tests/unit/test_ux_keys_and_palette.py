@@ -220,6 +220,7 @@ def test_ctrl_f_puts_the_cursor_in_the_pages_own_box_else_search(win, qtbot):
 # IA-3 - Ctrl+1..9 and the Go menu
 # ---------------------------------------------------------------------------
 
+@pytest.mark.slow
 def test_ctrl_and_a_number_opens_the_page_at_that_place_on_the_rail(win, qtbot):
     app, window = win
     order = window.rail.page_order()

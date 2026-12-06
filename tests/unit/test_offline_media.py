@@ -588,6 +588,7 @@ def test_suggest_renamed_source_stays_quiet_for_unrelated_shares(tmp_path):
     assert suggestion is None
 
 
+@pytest.mark.slow
 def test_check_renamed_source_offers_the_tab_the_same_suggestion(tmp_path, monkeypatch):
     r"""The Offline Media tab's own worker step (1a): a folder alone, no
     `kind`/`identity_key` resolution required from the caller - it wraps
@@ -627,6 +628,7 @@ def test_check_renamed_source_offers_the_tab_the_same_suggestion(tmp_path, monke
     assert suggestion["name"] == "Old NAS"
 
 
+@pytest.mark.slow
 def test_check_renamed_source_is_quiet_for_an_identity_already_catalogued(tmp_path):
     r"""An ordinary rescan of a known source must never be offered as a
     possible rename of itself - `scan_new_source`'s own `existing is None`

@@ -89,6 +89,7 @@ def test_edit_switches_to_the_editor_and_save_or_cancel_come_back(world):
     assert page.right.currentWidget() is page.reader
 
 
+@pytest.mark.slow
 def test_the_index_and_enrichment_panels_sit_under_the_read_view(world):
     page = world.page()
     assert page.reader.isAncestorOf(page.editor.index_panel)

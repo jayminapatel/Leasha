@@ -1002,6 +1002,7 @@
     <Compile Include="tests\unit\test_contact_master.py" />
     <Compile Include="tests\unit\test_contact_merge_undo.py" />
     <Compile Include="tests\unit\test_contact_probe.py" />
+    <Compile Include="tests\unit\test_contact_rows_show_whole.py" />
     <Compile Include="tests\unit\test_contact_slash.py" />
     <Compile Include="tests\unit\test_contact_sync_engine.py" />
     <Compile Include="tests\unit\test_contact_sync_photos.py" />
