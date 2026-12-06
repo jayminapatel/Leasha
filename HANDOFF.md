@@ -1,6 +1,6 @@
 # Handoff
 
-**Doc version:** 7.198 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 7.199 · **Updated:** 2026-12-06 · **Applies to:** app v1.2.0
 
 Read this first if you are picking the project up cold - a new machine, a new chat, a new
 person, or yourself in three months. It answers: where is it, what works, what is next, and
@@ -69,6 +69,8 @@ could not start at all: `load_settings` refuses before logging exists, so there 
 line, no traceback and no window.
 
 ## 3. Current state
+
+**2026-12-06 - v1.2.0 released (owner: "release", after "after merge push all and release through github").** Gate: the full local suite on `main` before the editor fix's last two test-only changes (2 failures, both fixed - a stale geometry allow-list entry and 7 tests missing `slow` - and those files re-run green, 487 passed). VERSION 1.2.0; every document changed since 1.1.0 applies to 1.2.0; `CHANGELOG.md` [Unreleased] promoted to [1.2.0]. Schema 47 (45 at 1.1.0; migrations 46 and 47 run on first start). **Not re-measured for this release:** the performance budget (checklist step 3) and 1.0.0's three owed checks. **Owner still to do:** install the build, let Check the installation say READY, and run the e2e tier (checklist steps 9-10).
 
 **2026-12-06 - a contact's details always show whole (owner, with a screenshot: "the numbers etc dont display make the default just a icon and arrange so it always shows ... in edit and view").** Branch `fix/contact-editor-rows`. `app/ui/contacts/fields.py`: the Default marker is icon-only (its words stay its text, tooltip and accessible name "Main email"/"Main phone"); `FieldRow._place` puts the value beside the label only while it fits whole, otherwise on its own line; an address lays out two boxes to a line or one. `app/ui/contacts/reader.py`: `WholeValue` wraps at invisible break points (U+200B) and strips them from `text()`, Copy and the accessible name. **Trap:** the label combo now has a fixed horizontal policy, because the room calculation depends on its width not changing. A copy made by drag-and-drop from the read view (not Ctrl+C, not the menu) would still carry the U+200B characters. **UNVERIFIED on the real window:** checked offscreen at 300, 340 and 420 px with the test fonts, not in the owner's DPI or font.
 

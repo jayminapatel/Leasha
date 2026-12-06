@@ -1,6 +1,6 @@
 # Glossary
 
-**Doc version:** 1.21 · **Updated:** 2026-10-26 · **Applies to:** app v1.1.0
+**Doc version:** 1.21 · **Updated:** 2026-10-26 · **Applies to:** app v1.2.0
 
 The words this project uses, and what they actually mean here. Written because every
 one of them was previously inferred from context on each new session, and several

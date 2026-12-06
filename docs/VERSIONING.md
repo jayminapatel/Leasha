@@ -1,6 +1,6 @@
 # Versioning
 
-**Doc version:** 1.18 · **Updated:** 2026-10-26 · **Applies to:** app v1.1.0
+**Doc version:** 1.18 · **Updated:** 2026-10-26 · **Applies to:** app v1.2.0
 
 ## Scheme
 

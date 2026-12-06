@@ -1,6 +1,6 @@
 # Work order (One thread): contact sync that settles - no loops, no storms, faster
 
-**Doc version:** 1.3 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 1.3 · **Updated:** 2026-12-06 · **Applies to:** app v1.2.0
 **Thread:** One thread, branch `fix/contact-sync-photos` (`app/accounts/engine.py`, `app/accounts/service.py`,
 `app/accounts/policy.py`, `app/accounts/providers/carddav.py`, `app/contacts/hub.py`, `app/ui/account_scheduler.py`,
 `tests/unit/`, the docs)

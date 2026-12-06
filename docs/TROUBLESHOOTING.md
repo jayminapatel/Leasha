@@ -1,6 +1,6 @@
 # Troubleshooting
 
-**Doc version:** 1.26 · **Updated:** 2026-10-26 · **Applies to:** app v1.1.0
+**Doc version:** 1.26 · **Updated:** 2026-10-26 · **Applies to:** app v1.2.0
 
 Written for someone who codes as a hobby: no assumed knowledge, just where to look and what
 things mean.

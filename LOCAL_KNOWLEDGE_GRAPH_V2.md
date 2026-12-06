@@ -1,6 +1,6 @@
 # Leasha — architecture and installation
 
-**Doc version:** 2.19 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 2.19 · **Updated:** 2026-12-06 · **Applies to:** app v1.2.0
 
 > **Renamed.** This document was `LOCAL_KNOWLEDGE_GRAPH_V2.md`, and the application was
 > "Local Knowledge Graph Search + Office Suite". Neither name fits any more: the knowledge

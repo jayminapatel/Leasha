@@ -1,6 +1,6 @@
 # Work order register
 
-**Doc version:** 1.101 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 1.101 · **Updated:** 2026-12-06 · **Applies to:** app v1.2.0
 
 Every work order in one table, with its status and where it sits in the queue.
 

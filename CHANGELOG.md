@@ -1,6 +1,6 @@
 # Changelog
 
-**Doc version:** 4.157 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 4.158 · **Updated:** 2026-12-06 · **Applies to:** app v1.2.0
 
 All notable changes to this project are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
@@ -16,6 +16,10 @@ versioning follows the scheme in `docs/VERSIONING.md`.
 > than sitting beside it. Heading text is untouched.
 
 ## [Unreleased]
+
+## [1.2.0] - 2026-12-06
+
+Contact sync that settles (work order 1w): pictures to and from every account, no rewrite loops or catch-up storms, each account's own fingerprint, Diagnose and drift notices (schema 47); a contact's details always show whole; indexing no longer pauses for its own work.
 
 ### A contact's details always show whole, in the editor and the read view (2026-12-06)
 
@@ -89,6 +93,15 @@ The owner: two copies of one contact, "duplicates are not getting picked". Micro
 ### Managing a person's faces, and changing the cover photo, no longer freeze the window (2026-10-26)
 
 The owner's logs caught the manage-faces window - opened by "Manage the faces in this pile" and by "Change the cover photo…" - unresponsive for 1.4, 2.0 and 5.0 seconds while it filled: it built a tile and started a crop worker for every one of a person's thousands of faces in one go. The tiles now go in a slice at a time (at most 12 ms of work, then the window paints), and only the faces on screen or a screen ahead are cut, four at a time, through the new `face_crops.CropQueue`; a re-read or a close stops the fill and drops the faces waiting. Measured offscreen on 5,000 faces, the longest pass of the event loop went from 4.1 s to under 40 ms. The People grid had the same fault: every tile was found by walking the grid and every face had its worker made up front, so 2,000 people took 7.2 s to show and 5.8 s more as their faces landed. Tiles are now a lookup and the faces go through the same queue: 2,000 people show in about 0.1 s. `tests/unit/test_manage_faces_never_freezes.py`.
+
+### Docs
+
+- `CHANGELOG.md` 4.150 -> 4.158, `HANDOFF.md` 7.192 -> 7.199, `docs/ORDER_REGISTER.md` 1.98 -> 1.101: the records of work order 1w and the contact editor fix.
+- `docs/WORKORDER-contact-sync-that-settles.md` 1.3 (new): work order 1w, 25 of 27 items built.
+- `LOCAL_KNOWLEDGE_GRAPH_V2.md` 2.17 -> 2.19 and `docs/VERSIONING.md` 1.17 -> 1.18: schema 47.
+- `docs/GLOSSARY.md` 1.20 -> 1.21 (name-only copy) and `docs/TROUBLESHOOTING.md` 1.25 -> 1.26 (contacts that appear twice).
+- `docs/USER_GUIDE.html` and `docs/TECHNICAL_REFERENCE.html`: contact sync, pictures, Diagnose, drift notices, fingerprints, schema 47.
+- Every document above, and `docs/PROJECT_INSTRUCTIONS.md`, applies to app v1.2.0.
 
 ## [1.1.0] - 2026-10-25
 

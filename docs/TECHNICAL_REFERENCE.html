@@ -839,7 +839,7 @@ leasha contacts enrich --measure [--months N | --any-age] [--read-originals] [--
 
 <h2 id="release"><span class="num">14</span>Versions, documents and releases</h2>
 <ul>
-  <li><b><code>VERSION</code></b> (1.1.0) is the only place the version lives; <code>app.core.version.build_info()</code> adds <code>git describe</code>. MAJOR: an index change that cannot be migrated. MINOR: a build-spec layer complete. PATCH: fixes and tuning.</li>
+  <li><b><code>VERSION</code></b> (1.2.0) is the only place the version lives; <code>app.core.version.build_info()</code> adds <code>git describe</code>. MAJOR: an index change that cannot be migrated. MINOR: a build-spec layer complete. PATCH: fixes and tuning.</li>
   <li><b>Schema version</b> is its own integer (38), stepped one migration at a time.</li>
   <li><b>Every <code>.md</code></b> opens with an H1 and the line <code>**Doc version:** X.Y · **Updated:** YYYY-MM-DD · **Applies to:** app vX.Y.Z</code>; <code>test_docs_versioned.py</code> fails the suite otherwise, with no exemption list. <code>HANDOFF.md</code> and <code>docs/PROJECT_INSTRUCTIONS.md</code> must state the current version (<code>test_handoff_current.py</code>).</li>
   <li><b>Where things live</b>: code and documents on GitHub <code>jayminapatel/Leasha</code>, branch <code>main</code>; release builds outside the repository under <code>Leasha\Releases\&lt;version&gt;\</code> on Google Drive; the owner's index never in git.</li>
