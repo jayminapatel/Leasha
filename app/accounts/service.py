@@ -219,7 +219,8 @@ class AccountService:
                                          file_as=filed_as)
         if account.provider == "apple":
             return CardDavProvider.icloud(transport, account.address, self.token_source(account),
-                                          account=account.name)
+                                          account=account.name,
+                                          connections=self.accounts.settings().carddav_connections)
         if account.provider == "carddav":
             url = account.option("addressbook_url") or ""
             book_name = ""
@@ -231,7 +232,8 @@ class AccountService:
                 self.allowed.allow_server(account.server)
             return CardDavProvider(transport, basic_auth_header(account.address, self.token_source(account)),
                                    server_url=server, addressbook_url=url, addressbook_name=book_name,
-                                   account=account.name)
+                                   account=account.name,
+                                   connections=self.accounts.settings().carddav_connections)
         raise AppErrorException(make_error("ERR_ACCOUNT_REJECTED", "accounts.service", account=account.name,
                                            reason=f"{account.provider} accounts have no contacts connector"))
 
@@ -497,14 +499,15 @@ class AccountService:
     def _differs_from_account(self, cid: int, account_id: int, caps: Any) -> bool:
         """Would a push write anything for this contact? The same test the sync makes: what would be
         sent, as the account can hold it, against what was last agreed with it."""
-        from app.contacts.card import ALL_CAPS, project, units  # noqa: PLC0415
+        from app.contacts.card import ALL_CAPS, as_sent, project, units  # noqa: PLC0415
         link = self.hub.link(cid, account_id)
         card = self.hub.get_card(cid)
         if link is None or card is None or link.snapshot is None:
             return True
         caps = caps or ALL_CAPS
         region = self.hub.region
-        return units(project(card, caps, region), caps, region) != units(link.snapshot, caps, region)
+        return units(as_sent(project(card, caps, region), link.snapshot), caps, region) != units(
+            link.snapshot, caps, region)
 
     def sync_now(self, account_id: Optional[int] = None, kind: Optional[str] = None, *,
                  trigger: str = "sync-now", approve_first: bool = False, allow_brake: bool = False,
@@ -617,11 +620,17 @@ class AccountService:
                                quiet_end=pol.parse_hhmm(s.quiet_end) if s.quiet_on else None, paused_until=until)
 
     def due_work(self, now: Optional[datetime] = None, *, window_opened_at: Optional[datetime] = None) -> list[DueWork]:
-        """What the schedule says to start now - and nothing else (D11.2). Contacts before mail (10f)."""
+        """What the schedule says to start now - and nothing else (D11.2). Contacts before mail (10f).
+
+        A held contact sync waits for the person (work order "contact sync that settles", 1b): while the churn
+        guard's hold stands every contact sync would only be held again, so none is started on a schedule. A run
+        whose deletes the brake held still syncs on its schedule: its adds and edits are written, only the deletes
+        wait for Allow (1t D2). Sync now is not asked here and still works."""
         now = now or datetime.fromtimestamp(self._clock())
         s = self.settings()
         if self.hold_reason(now, s) is not None:
             return []
+        changes_held = self.engine._churn_hold() is not None    # lifted only by Allow, or by Undo of the run
         out: list[DueWork] = []
         for kind in KINDS:
             for acct in self.accounts.list():
@@ -634,6 +643,9 @@ class AccountService:
                 policy = self.policy_for(acct, kind, s)
                 if policy.mode == "manual":
                     continue
+                if kind == "contacts":
+                    if changes_held:
+                        continue                               # 1b: waits for Allow
                 st = self._state(acct, kind)
                 nxt = pol.next_attempt_at(policy, st, now)
                 if nxt is not None and nxt <= now and pol.is_due(policy, st.last_success, now,
@@ -641,7 +653,8 @@ class AccountService:
                     out.append(DueWork(acct, kind, "schedule"))
                     continue
                 if window_opened_at is not None:
-                    cu = pol.catch_up_due(policy, st.last_success, now, window_opened_at)
+                    # 1a: once per opened window, never inside MIN_GAP_S or the backoff.
+                    cu = pol.catch_up_due(policy, st.last_success, now, window_opened_at, state=st)
                     if cu is not None and cu <= now:
                         out.append(DueWork(acct, kind, "catch-up"))
         return out

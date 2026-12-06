@@ -31,10 +31,16 @@ make Google return the people in it, so a renamed label shows on a contact
 the next time that contact changes. Google's system labels (Friends, Family,
 Coworkers) are treated as ordinary groups under their displayed names.
 
-**Photos.** A People API photo is a URL. Fetching it would be a second kind of
-outbound request (and a download per contact on a first sync of thousands), so
-it is never followed and `Card.photo` stays None; `caps.photo` is False because
-this connector does not upload one either.
+**Photos** (2026-12-06, the owner: "allow both"). A contact's own picture is
+read with the contact: Google gives it as a link on lh3.googleusercontent.com,
+fetched once (the link is the permission; no sign-in is sent there) and named
+by that link (`Photo.tag`, "g:<link>"), because Google re-encodes what it is
+sent and the bytes never match. A placeholder (`default`) and a Google profile
+picture are not the contact's picture and are not read. A picture is written
+with `updateContactPhoto` after the contact itself, and removed with
+`deleteContactPhoto` when Leasha has none and Google still holds one; a picture
+that already carries Google's own name is the one Google holds, and is not sent
+again. Each answers the person, so the etag kept is the one after the picture.
 
 **What Google holds (D10).** Names with prefix, suffix, middle name and
 nickname; one organisation (company, department, title); notes; email, phone,
@@ -53,17 +59,21 @@ from urllib.parse import quote, urlencode
 from app.accounts.provider import (ContactPage, HttpResponse, RemoteContact, TokenExpired,
                                    TokenSource, Transport, VersionConflict, WriteResult)
 from app.accounts.providers import _common
-from app.contacts.card import Capabilities, Card, Field, project
+from app.contacts import vcard
+from app.contacts.card import Capabilities, Card, Field, Photo, project
 from app.core.errors import AppErrorException, make_error
+from app.core.logging import logger
 
 __all__ = ["GooglePeopleProvider", "GOOGLE_CAPS", "API_BASE"]
 
 API_BASE = "https://people.googleapis.com/v1"
 _COMPONENT = "accounts.providers.google_people"
+_log = logger.bind(component=_COMPONENT)
 
-#: Read mask. `photos` is deliberately absent: see the module note on photos.
+#: Read mask. `photos` since 2026-12-06 (the module note on photos). Google's etag depends on these fields, so
+#: every etag kept before then reads as stale once: the engine re-reads and carries on (rule 3c).
 _READ_FIELDS = ("names,nicknames,organizations,biographies,emailAddresses,phoneNumbers,"
-                "addresses,urls,birthdays,events,relations,userDefined,imClients,memberships,metadata")
+                "addresses,urls,birthdays,events,relations,userDefined,imClients,memberships,metadata,photos")
 
 #: The fields an update replaces. A field named here and absent from the body is
 #: cleared by Google, which is how a value removed in Leasha is removed there.
@@ -73,7 +83,7 @@ _WRITE_FIELDS = ("names,nicknames,organizations,biographies,emailAddresses,phone
 
 GOOGLE_CAPS = Capabilities(
     kinds=frozenset({"email", "phone", "address", "url", "date", "related", "im", "custom"}),
-    groups=True, favourite=True, photo=False, date_labels=None, primary=False)
+    groups=True, favourite=True, photo=True, date_labels=None, primary=False)
 
 _MY_CONTACTS = "contactGroups/myContacts"
 _STARRED = "contactGroups/starred"
@@ -126,6 +136,7 @@ class GooglePeopleProvider:
         self._page_size = max(1, min(int(page_size), 1000))
         self._by_resource: Optional[dict[str, str]] = None     # contactGroups/x -> display name
         self._by_name: dict[str, str] = {}                      # casefolded name -> contactGroups/x
+        self._photos: dict[str, Optional[Photo]] = {}           # picture link -> the picture (one fetch each)
 
     # -- plumbing -----------------------------------------------------------
 
@@ -197,9 +208,70 @@ class GooglePeopleProvider:
 
     # -- Google person <-> Card ---------------------------------------------
 
+    # -- pictures -----------------------------------------------------------
+
+    #: A picture larger than this is not taken (Google's contact pictures are a few kilobytes).
+    _PHOTO_MAX = 4 * 1024 * 1024
+
+    @staticmethod
+    def _photo_link(person: dict[str, Any]) -> str:
+        """The link of the contact's own picture, or "": not a placeholder, not a Google profile picture."""
+        for ph in person.get("photos") or []:
+            source = ((ph.get("metadata") or {}).get("source") or {}).get("type", "")
+            if ph.get("url") and not ph.get("default") and source in ("CONTACT", ""):
+                return str(ph["url"])
+        return ""
+
+    def _fetch_photo(self, link: str) -> Optional[Photo]:
+        """The picture behind a link. Gone (404, 410) is no picture; any other failure stops the read - a picture
+        that could not be fetched must never read as one removed at Google."""
+        if link in self._photos:
+            return self._photos[link]
+        if not link.lower().startswith("https://"):
+            return None
+        resp = self._t.request("GET", link, headers={"Accept": "image/*"}, body=None)
+        if resp.status in (404, 410):
+            photo = None
+        elif resp.status != 200:
+            raise self._fail(resp, "read a contact's picture")
+        else:
+            data = resp.body or b""
+            photo = (Photo(vcard.sniff_mime(data), data, tag="g:" + link)
+                     if 0 < len(data) <= self._PHOTO_MAX else None)
+        if len(self._photos) < 4000:
+            self._photos[link] = photo
+        return photo
+
+    def _with_photo(self, rid: str, card: Card, person: dict[str, Any]) -> dict[str, Any]:
+        """After the contact is written: its picture. Returns the person as Google now holds it."""
+        held = self._photo_link(person)
+        want = card.photo
+        path = quote(rid, safe="/")
+        if want is not None and want.data and not (want.tag.startswith("g:") and want.tag == "g:" + held):
+            import base64  # noqa: PLC0415
+            resp = self._call("PATCH", path + ":updateContactPhoto",
+                              body={"photoBytes": base64.b64encode(want.data).decode("ascii"),
+                                    "personFields": _READ_FIELDS})
+            what = "save a contact's picture"
+        elif want is None and held:
+            resp = self._call("DELETE", path + ":deleteContactPhoto", params={"personFields": _READ_FIELDS})
+            what = "remove a contact's picture"
+        else:
+            return person
+        if self._is_etag_conflict(resp) or resp.status == 404:
+            raise VersionConflict(rid)
+        if resp.status != 200:
+            raise self._fail(resp, what)
+        got = (resp.json() or {}).get("person") or {}
+        got.setdefault("resourceName", rid)
+        return got if got.get("etag") else person
+
     def _to_card(self, person: dict[str, Any]) -> Card:
         card = Card()
         s = card.scalars
+        link = self._photo_link(person)
+        if link:
+            card.photo = self._fetch_photo(link)
 
         def first(key: str) -> dict[str, Any]:
             items = person.get(key) or []
@@ -399,7 +471,10 @@ class GooglePeopleProvider:
         if resp.status not in (200, 201):
             raise self._fail(resp, "create a contact")
         person = resp.json() or {}
-        return person.get("resourceName", ""), person.get("etag", "")
+        rid = person.get("resourceName", "")
+        if rid and card.photo is not None:
+            person = self._created_photo(rid, card, person)
+        return rid, person.get("etag", "")
 
     def update(self, remote_id: str, version: str, card: Card) -> str:
         body = self._to_person(card)
@@ -413,7 +488,9 @@ class GooglePeopleProvider:
             raise VersionConflict(remote_id)          # gone at Google: the engine re-reads and sees that
         if resp.status != 200:
             raise self._fail(resp, "update a contact")
-        return (resp.json() or {}).get("etag", "")
+        person = resp.json() or {}
+        person.setdefault("resourceName", remote_id)
+        return self._with_photo(remote_id, card, person).get("etag", "")
 
     def delete(self, remote_id: str, version: str) -> None:
         # deleteContact takes no etag, so a delete would otherwise be blind. One
@@ -485,9 +562,37 @@ class GooglePeopleProvider:
             if status.get("code") or not person.get("resourceName"):
                 out.append(WriteResult(error=self._item_error(status or {"message": "no answer"}, "create a contact")))
                 continue
+            person = self._created_photo(person["resourceName"], cards[i], person)
             rc = self._remote(person)
             out.append(WriteResult(ok=True, remote_id=rc.remote_id, version=rc.version, card=rc.card))
         return out
+
+    def _created_photo(self, rid: str, card: Card, person: dict[str, Any]) -> dict[str, Any]:
+        """The picture of a contact just created. The contact exists either way: a picture Google refused is
+        logged and left for the next write, never allowed to make the create look failed (it would be created
+        again, a duplicate)."""
+        try:
+            return self._with_photo(rid, card, person)
+        except VersionConflict:
+            return person
+        except AppErrorException as exc:
+            if exc.error.code in _common.ACCOUNT_WIDE:
+                raise
+            _log.warning("{}: the picture of a new contact was not saved: {}", self._account, exc.error.code)
+            return person
+
+    def _photo_result(self, rid: str, card: Card, person: dict[str, Any]) -> WriteResult:
+        """One written contact of a batch, its picture written after it (a batch carries no pictures)."""
+        try:
+            person = self._with_photo(rid, card, person)
+        except VersionConflict:
+            return WriteResult(conflict=True)
+        except AppErrorException as exc:
+            if exc.error.code in _common.ACCOUNT_WIDE:
+                raise
+            return WriteResult(error=exc.error)
+        rc = self._remote(person)
+        return WriteResult(ok=True, remote_id=rid, version=rc.version, card=rc.card)
 
     def update_many(self, items: list[tuple[str, str, Card]]) -> list[WriteResult]:
         if not items:
@@ -505,7 +610,7 @@ class GooglePeopleProvider:
             return self._one_each(items, one)
         results = (resp.json() or {}).get("updateResult") or {}
         out: list[WriteResult] = []
-        for rid, _version, _card in items:
+        for rid, _version, _card in items:          # noqa: B007 - `_card` is the picture's source below
             r = results.get(rid) or {}
             status, person = r.get("status") or {}, r.get("person") or {}
             code = status.get("code") or 0
@@ -515,8 +620,7 @@ class GooglePeopleProvider:
                 out.append(WriteResult(error=self._item_error(status or {"message": "no answer"}, "update a contact")))
             else:
                 person.setdefault("resourceName", rid)
-                rc = self._remote(person)
-                out.append(WriteResult(ok=True, remote_id=rid, version=rc.version, card=rc.card))
+                out.append(self._photo_result(rid, _card, person))
         return out
 
     def get_many(self, remote_ids: list[str]) -> dict[str, Optional[RemoteContact]]:

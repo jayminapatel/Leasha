@@ -22,7 +22,7 @@ import base64
 import binascii
 import quopri
 import re
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Optional
 
 from app.contacts.card import SERVER_INTERNAL_PREFIXES, Card, Field, Photo, display_name, is_server_internal
 
@@ -115,6 +115,11 @@ def _decode(value: str, params: dict[str, list[str]]) -> str:
     return value
 
 
+#: The vCard 3.0 instant-messaging properties, and the service each one names.
+_IM_PROPS = {"X-JABBER": "jabber", "X-SKYPE": "skype", "X-AIM": "aim", "X-MSN": "msn", "X-YAHOO": "yahoo",
+             "X-ICQ": "icq"}
+
+
 def _label(params: dict[str, list[str]]) -> str:
     labels = []
     for t in params.get("TYPE", []):
@@ -176,9 +181,12 @@ def parse_one(block: str) -> Card:
             card.fields.append(Field("date", _date(value), "anniversary"))
         elif name in ("RELATED", "X-RELATED"):
             card.fields.append(Field("related", _unescape(value), _label(params)))
-        elif name in ("IMPP", "X-JABBER", "X-SKYPE", "X-AIM", "X-MSN", "X-YAHOO", "X-ICQ"):
-            card.fields.append(Field("im", _unescape(value).split(":", 1)[-1] if name == "IMPP" else _unescape(value),
-                                     _label(params) or name.replace("X-", "").lower()))
+        elif name == "IMPP":
+            # Apple names the service in X-SERVICE-TYPE; Leasha writes a labelled IM that way in vCard 3.0.
+            service = _unescape((params.get("X-SERVICE-TYPE") or [""])[0]).strip().lower()
+            card.fields.append(Field("im", _unescape(value).split(":", 1)[-1], service or _label(params)))
+        elif name in _IM_PROPS or name == "X-IM":
+            card.fields.append(Field("im", _unescape(value), _label(params) or _IM_PROPS.get(name, "")))
         elif name == "X-SOCIALPROFILE":
             card.fields.append(Field("social", _unescape(value), (params.get("TYPE") or [""])[0].lower()))
         elif name == "X-ABDATE":
@@ -240,6 +248,31 @@ def _photo(value: str, params: dict[str, list[str]]) -> "Photo | None":
     except (binascii.Error, ValueError):
         return None
     return Photo(mime, data) if data else None
+
+
+def photo_link(block: str) -> Optional[str]:
+    """The address of a PHOTO given as a link (iCloud answers every picture that way), or None.
+
+    `parse_one` never follows a link (an imported file must not make Leasha fetch anything); an account's own
+    connector may, from its own server (`CardDavProvider._card`)."""
+    for line in re.sub(r"\r?\n[ \t]", "", block).splitlines():
+        name, sep, value = line.partition(":")
+        if sep and name.split(";")[0].strip().upper() == "PHOTO" and value.strip().lower().startswith("https://"):
+            return value.strip()
+    return None
+
+
+def sniff_mime(data: bytes, fallback: str = "image/jpeg") -> str:
+    """The picture's type from its first bytes (iCloud labels a PNG image/jpeg)."""
+    if data.startswith(b"\x89PNG"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return fallback
 
 
 def parse(text: str) -> list[Card]:
@@ -326,7 +359,16 @@ def dumps(card: Card, *, version: str = "3.0", uid: str = "") -> str:
         elif f.kind == "social":
             L.append(f"X-SOCIALPROFILE;TYPE={f.label or 'other'}:{_esc(f.value)}")
         elif f.kind == "im":
-            L.append(f"IMPP:{_esc(f.value)}" if version == "4.0" else f"X-{(f.label or 'IM').upper()}:{_esc(f.value)}")
+            # 2026-12-06: vCard 3.0 wrote every IM as X-<LABEL>, and read an unknown one (X-IM, X-WHATSAPP) back as a
+            # custom value - a new field at the account on every sync. The five old services keep their own
+            # property; any other label travels in IMPP's X-SERVICE-TYPE, as Apple writes it.
+            prop = f"X-{f.label.strip().upper()}" if f.label.strip() else ""
+            if version == "3.0" and prop in _IM_PROPS:
+                L.append(f"{prop}:{_esc(f.value)}")
+            elif f.label.strip():
+                L.append(f"IMPP;X-SERVICE-TYPE={_esc(f.label.strip())}:{_esc(f.value)}")
+            else:
+                L.append(f"IMPP:{_esc(f.value)}")
         elif f.kind == "custom":
             L.append(f"X-{re.sub(r'[^A-Za-z0-9]+', '-', f.label or 'CUSTOM').upper()}:{_esc(f.value)}")
     if s("notes"):

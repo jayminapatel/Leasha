@@ -38,7 +38,7 @@ SCHEMA_BASELINE_VERSION = 4
 Not `CURRENT_VERSION`: see the note beside the seed in `schema.sql`.
 """
 
-CURRENT_VERSION = 45
+CURRENT_VERSION = 46
 
 def _v2_usage_logging(conn: sqlite3.Connection) -> None:
     """Add `searches` and `search_hits` (see schema.sql for why they exist).
@@ -2246,6 +2246,72 @@ def _v45_pile_anchors(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_pile_anchors_pile ON pile_anchors(pile_id)")
 
 
+def _v46_contact_sync_that_settles(conn: sqlite3.Connection) -> None:
+    r"""The journal's pictures kept once, and what tells a contact that will not settle
+    (work order contact-sync-that-settles, 6a and the push breaker).
+
+    **`contact_journal_photos`.** `ContactHub.snapshot` put the whole picture, base64, into
+    both halves of every journal entry: 10.4 MB of a 68 MB journal on the owner's backup
+    (30,494 entries for 1,637 contacts). A snapshot now names the picture -
+    `{"mime", "sha"}`, the same 16-character sha `contact_photos.sha` holds - and the bytes
+    are kept once here, by that sha, so Undo can still put a picture back. Every existing
+    entry is converted: its base64 picture moves here and the entry keeps the sha. Rows go
+    in batches by id, so memory does not grow with the journal. The file itself only
+    shrinks at the next VACUUM.
+
+    **`contact_links.push_streak`, `push_streak_run`, `not_settling`.** How many sync runs
+    in a row pushed this contact to this account with no edit in Leasha between, the run
+    that last counted (one run counts once), and - JSON, set when the breaker trips, ''
+    when clear - the last difference by unit. Read and written by the sync engine.
+
+    Additive apart from the rewrite of `before`/`after`, and idempotent: a column already
+    there is left, and an entry already converted holds no base64.
+    """
+    import base64  # noqa: PLC0415 - only this step needs them
+    import hashlib  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS contact_journal_photos (
+            sha  TEXT PRIMARY KEY,
+            mime TEXT NOT NULL DEFAULT '',
+            data BLOB NOT NULL
+        )""")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(contact_links)")}
+    for name, ddl in (("push_streak", "INTEGER NOT NULL DEFAULT 0"),
+                      ("push_streak_run", "INTEGER NOT NULL DEFAULT 0"),
+                      ("not_settling", "TEXT NOT NULL DEFAULT ''")):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE contact_links ADD COLUMN {name} {ddl}")
+
+    def by_sha(text: Any) -> Any:
+        if not text or '"b64"' not in text:
+            return text
+        snap = json.loads(text)
+        ph = snap.get("photo") if isinstance(snap, dict) else None
+        if not isinstance(ph, dict) or "b64" not in ph:
+            return text
+        data = base64.b64decode(ph["b64"] or "")
+        sha = hashlib.sha256(data).hexdigest()[:16]        # `Photo.sha`, as `contact_photos.sha` holds it
+        conn.execute("INSERT OR IGNORE INTO contact_journal_photos (sha, mime, data) VALUES (?,?,?)",
+                     (sha, str(ph.get("mime") or ""), data))
+        snap["photo"] = {"mime": ph.get("mime") or "", "sha": sha}
+        return json.dumps(snap)
+
+    last_id = 0
+    batch = 500                                  # entries carry whole pictures: a small batch
+    while True:
+        rows = conn.execute(
+            "SELECT id, before, after FROM contact_journal WHERE id > ? "
+            "AND (instr(before, '\"b64\"') > 0 OR instr(after, '\"b64\"') > 0) ORDER BY id LIMIT ?",
+            (last_id, batch)).fetchall()
+        if not rows:
+            break
+        last_id = rows[-1][0]
+        conn.executemany("UPDATE contact_journal SET before = ?, after = ? WHERE id = ?",
+                         [(by_sha(r[1]), by_sha(r[2]), r[0]) for r in rows])
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     2: _v2_usage_logging,
     3: _v3_knowledge_graph,
@@ -2291,6 +2357,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     43: _v43_enrich_declines,
     44: _v44_pile_cover,
     45: _v45_pile_anchors,
+    46: _v46_contact_sync_that_settles,
 }
 
 #: Released migrations that open and close transactions of their own -

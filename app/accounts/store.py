@@ -193,6 +193,9 @@ class AccountSettings:
     # order 1t 4c: when more than this share of an account's contacts arrive changed in the same way on one
     # sync, nothing is written back to that account until the person looks (0 turns the guard off).
     churn_guard_percent: int = 50
+    # Contact sync that settles, 3a: how many requests a CardDAV batch sends at once (1 to 8). One at a time, 790
+    # deletes took 422 s; a server that answers 429 or 503 drops the rest of the batch to one.
+    carddav_connections: int = 4
 
     @classmethod
     def from_json(cls, raw: Optional[str]) -> "AccountSettings":
@@ -214,6 +217,10 @@ class AccountSettings:
                 setattr(base, f.name, value)
             except Exception:                                   # noqa: BLE001
                 continue
+        try:
+            base.carddav_connections = max(1, min(8, int(base.carddav_connections)))
+        except (TypeError, ValueError):
+            base.carddav_connections = cls.carddav_connections
         return base
 
     def to_json(self) -> str:

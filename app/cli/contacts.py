@@ -113,6 +113,25 @@ def _dispatch(args: argparse.Namespace, svc: Any) -> int:
                          f"({t.get('slept_s', 0):g} s slept)" if t else ""))
         return EXIT_OK
 
+    if action == "settle-again":
+        # 1w 2b: contacts held back because they did not settle after 3 writes in a row.
+        acct = svc.accounts.find(args.account) if args.account else None
+        if args.account and acct is None:
+            raise SystemExit(f"no account called {args.account!r}")
+        held = svc.engine.not_settling(acct.id if acct else None)
+        names = {a.id: a.name for a in svc.accounts.list()}
+        for h in held[:20]:
+            print(f"  {h['name'] or h['contact_id']} at {names.get(h['account_id'], h['account_id'])}: {h['why']}")
+        if not held:
+            print("No contact is held back as not settling.")
+            return EXIT_OK
+        if not args.yes:
+            print(f"{len(held)} contact(s) held back. Add --yes to let the next sync write them again.")
+            return EXIT_OK
+        n = svc.engine.settle_again(acct.id if acct else None)
+        print(f"{n} contact(s) will be written again at the next sync.")
+        return EXIT_OK
+
     if action == "merge-safe":
         from app.contacts import book_actions as actions  # noqa: PLC0415 - plain functions; no window is made
 
@@ -282,6 +301,10 @@ def add_contacts_parser(sub: argparse._SubParsersAction, common: argparse.Argume
     ms = c.add_parser("merge-safe", parents=[common],
                       help="merge the contacts that are certainly one person (shows them first; --yes to do it)")
     ms.add_argument("--yes", action="store_true", help="really do it")
+    sa = c.add_parser("settle-again", parents=[common],
+                      help="list the contacts not written again because they did not settle; --yes to retry them")
+    sa.add_argument("--account")
+    sa.add_argument("--yes", action="store_true", help="really do it")
     c.add_parser("backup", parents=[common], help="copy the contact book now (a vCard file and the contact tables)")
     um = c.add_parser("unmerge", parents=[common], help="give a wrongly merged contact back as its own person")
     um.add_argument("ids", nargs="*", help="the contact id(s) that were folded into another")

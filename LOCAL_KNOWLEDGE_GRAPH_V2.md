@@ -1,6 +1,6 @@
 # Leasha — architecture and installation
 
-**Doc version:** 2.17 · **Updated:** 2026-10-25 · **Applies to:** app v1.1.0
+**Doc version:** 2.19 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
 
 > **Renamed.** This document was `LOCAL_KNOWLEDGE_GRAPH_V2.md`, and the application was
 > "Local Knowledge Graph Search + Office Suite". Neither name fits any more: the knowledge
@@ -162,7 +162,9 @@ rows in `contact_fields`, a `contact_links` row for each account it is **Kept in
 own id, its version tag, and a snapshot of what the two last agreed on - the base of a three-way
 merge), groups, tags, smart groups, and `contact_journal`, which holds a whole-contact snapshot
 before and after every change, whoever made it, so any change, a merge, a clean-up or a whole sync
-can be undone. `contact_sources` is the receipt behind each field and `contacts_fts` makes a
+can be undone. A snapshot names its picture by sha; the bytes are kept once, in `contact_journal_photos`.
+Once a day, before a sync, entries older than the Bin's 30 days go, except those an Undo still listed
+needs, and `sync_runs` keeps 90 days or each account's last 500 runs (`ContactHub.prune_history`). `contact_sources` is the receipt behind each field and `contacts_fts` makes a
 contact's words searchable. A search that names a contact exactly (or by the start of its name, an email
 address or a phone number) shows that contact's card above the results
 (`app/ui/widgets/person_card.py`; it reads on a worker and never touches the search), and the editor's
@@ -223,7 +225,7 @@ Built since: folder watching (`app.cli watch`, a child process started from the 
 off by default); the Indexing page *What gets read*, with `MAIL_ATTACHMENTS` deciding what is read
 from an email attachment; the Chat tab (`app/chat`); local models on ONNX Runtime
 (`app/ort`); and accounts, the contact hub and live mail (below). The schema is at
-`CURRENT_VERSION = 38`. `docs/TECHNICAL_REFERENCE.html` describes
+`CURRENT_VERSION = 46`. `docs/TECHNICAL_REFERENCE.html` describes
 the architecture as it stands; where it and this document disagree on an authority question, this
 document wins and should be corrected.
 
@@ -598,9 +600,11 @@ models is the same path plus an embedder that opens no socket, not yet checked o
 
 1. **Sign-in and the provider calls that fetch mail and contacts.** Only to the providers' own hosts,
    and only for an account the person added. Google: `accounts.google.com`, `oauth2.googleapis.com`,
-   `people.googleapis.com`, `gmail.googleapis.com`, `www.googleapis.com`. Microsoft:
+   `people.googleapis.com`, `gmail.googleapis.com`, `www.googleapis.com`, and for contact pictures
+   `lh3`-`lh6.googleusercontent.com` (asked for a picture's bytes only, with no sign-in sent). Microsoft:
    `login.microsoftonline.com`, `graph.microsoft.com`. Apple: `contacts.icloud.com` (and the numbered
-   `pNN-contacts.icloud.com` host it moves a person to) and `imap.mail.me.com`. An IMAP or CardDAV
+   `pNN-contacts.icloud.com` host it moves a person to), `imap.mail.me.com`, and `gateway.icloud.com`
+   for contact pictures, with the account's own sign-in. An IMAP or CardDAV
    account reaches exactly the one server the person typed in. The list is `PROVIDER_HOSTS` in
    `app/accounts/http.py`; `AllowedHosts` refuses any other host before a socket is opened, only
    `https` is allowed (a loopback test server excepted), redirects are never followed, and

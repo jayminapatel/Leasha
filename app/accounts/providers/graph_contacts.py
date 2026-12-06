@@ -45,9 +45,20 @@ neither goes to business, and reads back as `work`); one home, one business and
 one other address; one web page (`businessHomePage`); the birthday and no other
 date; a spouse, manager and assistant as `related` and nothing else; IM
 addresses. Dropped without an error: social profiles, custom values, other
-dates, other related people, the star, the photo (a photo is a separate
-download and upload; `caps.photo` is False). A year-less birthday is stored by
+dates, other related people, the star. A year-less birthday is stored by
 Outlook as year 1604 or 1; it reads back as `--MM-DD`.
+
+**Pictures** (2026-12-06). A contact's picture is its own resource
+(`/photo`, `/photo/$value`), read after the contact whenever the contact is
+read and named by Graph's `@odata.mediaEtag` (`Photo.tag` "m:<etag>"). It is
+written after the contact, as JPEG (Graph takes no other type), and only where
+Microsoft allows it: its documentation (profilephoto-update, read 2026-12-06)
+supports contact pictures for work and school accounts and not for personal
+Outlook.com accounts. A refusal is logged once and costs the contact nothing;
+the engine records that the account did not keep the picture, so it is not
+sent again until the picture changes. Graph cannot remove a contact's picture
+(profilephoto-delete: "not Outlook contact"), so a picture removed in Leasha
+stays in Outlook.
 """
 
 from __future__ import annotations
@@ -60,7 +71,7 @@ from urllib.parse import quote, urlencode
 from app.accounts.provider import (ContactPage, HttpResponse, RemoteContact, TokenExpired,
                                    TokenSource, Transport, VersionConflict, WriteResult)
 from app.accounts.providers import _common
-from app.contacts.card import Capabilities, Card, Field, project
+from app.contacts.card import Capabilities, Card, Field, Photo, project
 from app.core.errors import AppErrorException, make_error
 
 __all__ = ["GraphContactsProvider", "GRAPH_CAPS", "API_BASE", "MAX_EMAILS"]
@@ -76,7 +87,7 @@ MAX_EMAILS = 3
 #: birthday; a spouse, a manager and an assistant. What does not fit stays in Leasha.
 GRAPH_CAPS = Capabilities(
     kinds=frozenset({"email", "phone", "address", "url", "date", "related", "im"}),
-    groups=True, favourite=False, photo=False, date_labels=frozenset({"birthday"}),
+    groups=True, favourite=False, photo=True, date_labels=frozenset({"birthday"}),
     max_per_kind=(("email", 3), ("phone", 5), ("address", 3), ("url", 1), ("date", 1), ("related", 3)),
     kind_labels=(("related", frozenset({"spouse", "manager", "assistant"})),), primary=False)
 
@@ -143,6 +154,8 @@ class GraphContactsProvider:
         self._send_if_match = send_if_match
         self._folders: Optional[dict[str, str]] = None        # id -> display name
         self._default_id: Optional[str] = None
+        self._photos: dict[str, Optional[Photo]] = {}         # media etag -> picture (one download each)
+        self._photo_writes_refused = False                    # Microsoft said no once: not asked again this run
 
     # -- plumbing -----------------------------------------------------------
 
@@ -314,8 +327,100 @@ class GraphContactsProvider:
 
     def _remote(self, c: dict[str, Any], folder_name: str) -> RemoteContact:
         return RemoteContact(remote_id=c.get("id", ""), version=c.get("changeKey", ""),
-                             card=self._to_card(c, folder_name),
+                             card=self._card(c, folder_name),
                              edited_at=_common.parse_time(c.get("lastModifiedDateTime")))
+
+    # -- pictures -----------------------------------------------------------
+
+    #: Graph's own limit for a picture written.
+    _PHOTO_MAX = 4 * 1024 * 1024
+
+    def _card(self, c: dict[str, Any], folder_name: str) -> Card:
+        """The contact as a card, with its picture."""
+        card = self._to_card(c, folder_name)
+        if c.get("id"):
+            card.photo = self._read_photo(str(c["id"]))
+        return card
+
+    def _read_photo(self, rid: str) -> Optional[Photo]:
+        """The contact's picture: none (404), or the bytes named by their media etag. Any other failure stops the
+        read - a picture that could not be read must never read as one removed in Outlook."""
+        path = f"me/contacts/{quote(rid, safe='')}/photo"
+        meta = self._call("GET", path)
+        if meta.status == 404:
+            return None
+        if meta.status != 200:
+            raise self._fail(meta, "read a contact's picture")
+        etag = str((meta.json() or {}).get("@odata.mediaEtag") or "")
+        if etag and etag in self._photos:
+            return self._photos[etag]
+        resp = self._call("GET", path + "/$value", extra={"Accept": "image/*"})
+        if resp.status == 404:
+            return None
+        if resp.status != 200:
+            raise self._fail(resp, "read a contact's picture")
+        data = resp.body or b""
+        from app.contacts import vcard  # noqa: PLC0415
+        photo = (Photo(vcard.sniff_mime(data), data, tag=("m:" + etag) if etag else "")
+                 if 0 < len(data) <= self._PHOTO_MAX else None)
+        if etag and len(self._photos) < 4000:
+            self._photos[etag] = photo
+        return photo
+
+    @staticmethod
+    def _jpeg(photo: Photo) -> Optional[bytes]:
+        """The picture as JPEG, which is all Graph takes; None when it cannot be read as an image."""
+        if photo.mime == "image/jpeg":
+            return photo.data
+        try:
+            import io  # noqa: PLC0415
+
+            from PIL import Image  # noqa: PLC0415
+            with Image.open(io.BytesIO(photo.data)) as im:
+                im = im.convert("RGBA")
+                flat = Image.new("RGB", im.size, (255, 255, 255))   # a logo's transparency on white
+                flat.paste(im, mask=im.split()[-1])
+                out = io.BytesIO()
+                flat.save(out, "JPEG", quality=90)
+                return out.getvalue()
+        except Exception:                                     # noqa: BLE001 - not a picture we can send
+            return None
+
+    def _write_photo(self, rid: str, card: Card) -> Optional[str]:
+        """After the contact is written: its picture, when Leasha has one Outlook does not already hold. Returns
+        the contact's change key after it (writing a picture changes it), or None when nothing was written."""
+        want = card.photo
+        if want is None or not want.data or want.tag.startswith("m:") or self._photo_writes_refused:
+            return None
+        data = self._jpeg(want)
+        if not data or len(data) > self._PHOTO_MAX:
+            return None
+        url = f"{self._base}/me/contacts/{quote(rid, safe='')}/photo/$value"
+        headers = {"Authorization": f"Bearer {self._token()}", "Content-Type": "image/jpeg",
+                   "Prefer": 'IdType="ImmutableId"'}
+        resp = self._t.request("PUT", url, headers=headers, body=data)
+        if resp.status == 404:
+            raise VersionConflict(rid)
+        if resp.status not in (200, 201, 204):
+            err = _common.fail(resp, self._account, _COMPONENT, "save a contact's picture")
+            if err.error.code in _common.ACCOUNT_WIDE and resp.status != 403:
+                raise err
+            self._photo_writes_refused = True                 # e.g. a personal account: Microsoft does not allow it
+            from app.core.logging import logger  # noqa: PLC0415
+            logger.bind(component=_COMPONENT).warning(
+                "{}: Outlook did not take a contact's picture (HTTP {}); pictures are not sent to it this run",
+                self._account, resp.status)
+            return None
+        cur = self._call("GET", f"me/contacts/{quote(rid, safe='')}?$select=changeKey")
+        return (cur.json() or {}).get("changeKey") if cur.status == 200 else None
+
+    def _photo_after(self, rid: str, card: Card, version: str) -> str:
+        """The change key after the picture; the contact's own when no picture was written. A picture that fails
+        never makes the contact's own write look failed (a create would be made again)."""
+        try:
+            return self._write_photo(rid, card) or version
+        except VersionConflict:
+            return version
 
     # -- pull ---------------------------------------------------------------
 
@@ -429,7 +534,8 @@ class GraphContactsProvider:
         if resp.status not in (200, 201):
             raise self._fail(resp, "create a contact")
         made = resp.json() or {}
-        return made.get("id", ""), made.get("changeKey", "")
+        rid = made.get("id", "")
+        return rid, (self._photo_after(rid, card, made.get("changeKey", "")) if rid else made.get("changeKey", ""))
 
     def update(self, remote_id: str, version: str, card: Card) -> str:
         cur = self._current(remote_id, version)
@@ -446,7 +552,7 @@ class GraphContactsProvider:
             return self._update_piecewise(remote_id, version, body, resp)
         if resp.status != 200:
             raise self._fail(resp, "update a contact")
-        return (resp.json() or {}).get("changeKey", "")
+        return self._photo_after(remote_id, card, (resp.json() or {}).get("changeKey", ""))
 
     def _update_piecewise(self, remote_id: str, version: str, body: dict[str, Any], refused: HttpResponse) -> str:
         """The whole change was refused: send it one property at a time, so one property Outlook will not take
@@ -588,8 +694,10 @@ class GraphContactsProvider:
         for answer, folder_name in zip(self._batch(reqs), names):
             if answer["status"] in (200, 201) and (answer["body"] or {}).get("id"):
                 c = answer["body"]
-                out.append(WriteResult(ok=True, remote_id=c["id"], version=c.get("changeKey", ""),
-                                       card=self._to_card(c, folder_name)))
+                card = cards[len(out)]
+                key = self._photo_after(c["id"], card, c.get("changeKey", ""))
+                out.append(WriteResult(ok=True, remote_id=c["id"], version=key,
+                                       card=self._card(c, folder_name) if key == c.get("changeKey", "") else None))
             else:
                 out.append(WriteResult(error=self._item_error(answer, "create a contact")))
         return out
@@ -625,14 +733,16 @@ class GraphContactsProvider:
             rid, version, _card = items[i]
             if answer["status"] == 200:
                 c = answer["body"] or {}
-                out[i] = WriteResult(ok=True, remote_id=rid, version=c.get("changeKey", ""),
-                                     card=self._to_card(c, folder_name) if c.get("id") else None)
+                key = self._photo_after(rid, _card, c.get("changeKey", ""))
+                same = key == c.get("changeKey", "")
+                out[i] = WriteResult(ok=True, remote_id=rid, version=key,
+                                     card=self._card(c, folder_name) if (c.get("id") and same) else None)
             elif answer["status"] in (409, 412, 404):
                 out[i] = WriteResult(conflict=True)
             elif answer["status"] in (400, 500):
                 try:                                            # one property Outlook will not take: piece by piece
                     key = self._update_piecewise(rid, version, body, HttpResponse(answer["status"], {}, b""))
-                    out[i] = WriteResult(ok=True, remote_id=rid, version=key)
+                    out[i] = WriteResult(ok=True, remote_id=rid, version=self._photo_after(rid, _card, key))
                 except VersionConflict:
                     out[i] = WriteResult(conflict=True)
                 except AppErrorException as exc:

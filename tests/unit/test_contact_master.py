@@ -163,7 +163,8 @@ def test_a_value_the_account_quietly_cannot_hold_stays_in_leasha_and_is_not_rewr
 
 
 def test_the_mirror_waits_while_the_same_person_is_held_twice_and_goes_on_once_they_are_merged(world):
-    """Mirroring two copies of one person writes both to every account: it waits for the merge."""
+    """Mirroring two copies of one person writes both to every account: those two wait for the merge. Everyone
+    else is copied meanwhile (2026-12-06: 36 groups held back 1,000 of the owner's contacts)."""
     from app.ui.contacts_tools import actions
 
     g, m = world.account("Google"), world.account("Work")
@@ -172,7 +173,7 @@ def test_the_mirror_waits_while_the_same_person_is_held_twice_and_goes_on_once_t
     world.hub.create(person("Bob", "Bell", email="bob@x.example"))
     world.accounts.update_settings(mirror_contacts=True)
     out = world.sync()
-    assert world.servers[g].live() == {} and world.servers[m].live() == {}   # nothing was written yet
+    assert _names(world.servers[g]) == _names(world.servers[m]) == ["Bob Bell"]   # only the duplicates wait
     assert "mirror_waiting" in only(out, g).plan.names and "1 duplicate group" in only(out, g).plan.names["mirror_waiting"][0]
     scan = actions.scan_book(world.hub, use_cache=False)
     steps = actions.plan_safe_merges(scan.groups, scan.cards, world.hub.region)

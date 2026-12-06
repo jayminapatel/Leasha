@@ -138,6 +138,26 @@ def test_progress_shows_the_step_the_bar_and_the_contact_it_is_on(ctx, qtbot):
     assert "Syncing now" in dlg.summary.text() and "close this window" in dlg.summary.text().lower()
 
 
+def test_what_it_is_doing_lists_each_step_with_its_time_and_the_row_says_it_too(ctx, qtbot):
+    """2026-12-06, the owner: "not clear what is going on need more info on progress and what it is doing"."""
+    c, sched, _calls = ctx
+    SNAPS_LIVE = [dict(s, live=True) if (s["account_id"], s["kind"]) == (2, "contacts") else s for s in SNAPS]
+    c.service.activity_overview = lambda: SNAPS_LIVE
+    dlg = open_dialog(qtbot, SyncDialog, c)
+    qtbot.waitUntil(lambda: dlg.activity.rowCount() == 4, timeout=5000)
+    sched.busy = True
+    sched.run_started.emit("sync-now")
+    sched.progress.emit({"account": "MS Main", "account_id": 2, "phase": "planning", "done": 0, "total": 0,
+                         "step": "Looking for duplicates before copying contacts between the accounts"})
+    sched.progress.emit({"account": "MS Main", "account_id": 2, "phase": "writing", "done": 0, "total": 3,
+                         "step": "Writing to MS Main: 3 to add, 0 to update, 0 to remove"})
+    log = dlg.steps.toPlainText().splitlines()
+    assert len(log) == 2 and log[0][2] == ":" and log[0].endswith(
+        "MS Main: Looking for duplicates before copying contacts between the accounts")
+    assert "3 to add" in log[1]
+    assert dlg.steps.isReadOnly() and dlg.steps.accessibleName() == "What it is doing"
+
+
 def test_sync_now_starts_a_sync_and_stop_asks_the_scheduler_to_stop(ctx, qtbot):
     c, sched, _calls = ctx
     dlg = open_dialog(qtbot, SyncDialog, c)
