@@ -89,6 +89,7 @@ class LinkRow:
     hub_rev: int
     state: str
     last_synced_at: Optional[int]
+    fingerprint: str = ""                     # the account's own hash of the record (1w 8a), '' unknown
 
 
 @dataclass
@@ -271,7 +272,7 @@ class ContactHub:
         snap = json.loads(r["snapshot"] or "{}")
         return LinkRow(r["id"], r["contact_id"], r["account_id"], r["remote_id"], r["version_tag"],
                        Card.from_json(snap) if snap else None, r["hub_rev"], r["state"],
-                       r["last_synced_at"])
+                       r["last_synced_at"], (r["fingerprint"] if "fingerprint" in r.keys() else "") or "")
 
     def contact_meta(self, cid: int) -> Optional[dict]:
         r = self.conn.execute("SELECT rev, edited_at, updated_at, deleted_at, conflict_at "
@@ -585,8 +586,9 @@ class ContactHub:
     # ------------------------------------------------------------------ links
     def set_link(self, cid: int, account_id: int, *, remote_id: Optional[str] = None,
                  version_tag: str = "", snapshot: Optional[Card] = None, hub_rev: Optional[int] = None,
-                 state: str = "synced", conn: Any = None) -> None:
-        """Create or update the link, recording what was last agreed (the merge base)."""
+                 state: str = "synced", conn: Any = None, fingerprint: str = "") -> None:
+        """Create or update the link, recording what was last agreed (the merge base). `fingerprint` is the
+        account's own hash of the record that base came from; '' when not known (the next pull compares content)."""
         assert state in LINK_STATES
         own = conn is None
         ctx = self._write() if own else _Null(conn)
@@ -596,12 +598,14 @@ class ContactHub:
                 hub_rev = int(row[0]) if row else 0
             c.execute(
                 "INSERT INTO contact_links (contact_id, account_id, remote_id, version_tag, snapshot, "
-                "hub_rev, state, last_synced_at) VALUES (?,?,?,?,?,?,?,?) "
+                "hub_rev, state, last_synced_at, fingerprint) VALUES (?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(contact_id, account_id) DO UPDATE SET remote_id = excluded.remote_id, "
                 "version_tag = excluded.version_tag, snapshot = excluded.snapshot, "
-                "hub_rev = excluded.hub_rev, state = excluded.state, last_synced_at = excluded.last_synced_at",
+                "hub_rev = excluded.hub_rev, state = excluded.state, last_synced_at = excluded.last_synced_at, "
+                "fingerprint = excluded.fingerprint",
                 (cid, account_id, remote_id, version_tag,
-                 snapshot.dumps() if snapshot is not None else "{}", hub_rev, state, int(time.time())))
+                 snapshot.dumps() if snapshot is not None else "{}", hub_rev, state, int(time.time()),
+                 fingerprint or ""))
 
     def mirror_to(self, account_ids: Iterable[int], *, skip: Iterable[int] = ()) -> int:
         """Keep every live contact in each of these accounts: a contact with no link to one gets a

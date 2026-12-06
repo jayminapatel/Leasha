@@ -1,6 +1,6 @@
 # Changelog
 
-**Doc version:** 4.155 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 4.156 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
 
 All notable changes to this project are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
@@ -16,6 +16,16 @@ versioning follows the scheme in `docs/VERSIONING.md`.
 > than sitting beside it. Heading text is untouched.
 
 ## [Unreleased]
+
+### Each account's own fingerprint, a Diagnose probe, and a notice when an account drifts (2026-12-06)
+
+Work order 1w, items 8-10 (borrowed from vdirsyncer and cardAndCalSyncer, released by the owner).
+
+- **A record re-saved by the account is not compared again.** Each connector names a record by a hash of its own form without the server's bookkeeping (vCard text without PRODID, REV and its X- properties; JSON without etag and metadata). A new version with the same fingerprint only moves the version: no merge, nothing counted towards the changes-held guard. Schema 47.
+- **Diagnose** (an account's Contacts tab, or `leasha accounts diagnose <account>`): asks first, writes a test contact, reads it back, deletes it and checks it is gone, and says what the account dropped, renamed, re-encoded or added, with the settings that suggests. A contact that will not settle is named with what Diagnose found.
+- **A notice when an account and Leasha disagree after two syncs in a row**, once, and once more when they agree again - in the tray and the Sync window.
+
+`tests/unit/test_account_fingerprint.py`, `test_contact_probe.py`, `test_contact_drift_alerts.py`.
 
 ### Contact sync settles: no catch-up storms, no rewrite loops, faster writes, a journal that stops growing (2026-12-06)
 

@@ -1,11 +1,11 @@
 # Work order (One thread): contact sync that settles - no loops, no storms, faster
 
-**Doc version:** 1.2 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 1.3 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
 **Thread:** One thread, branch `fix/contact-sync-photos` (`app/accounts/engine.py`, `app/accounts/service.py`,
 `app/accounts/policy.py`, `app/accounts/providers/carddav.py`, `app/contacts/hub.py`, `app/ui/account_scheduler.py`,
 `tests/unit/`, the docs)
 
-**Status:** BUILT 2026-12-06 on branch `fix/contact-sync-photos`, 15 / 27 (open: 2d, 5a, 8-10). RELEASED by the owner 2026-12-06 - relayed by the review session "Contacts sync and management review"
+**Status:** BUILT 2026-12-06 on branch `fix/contact-sync-photos`, 15 / 27 (open: 2d, 5a, 8-10); 8-10 built on `feat/contact-sync-fingerprint-probe-alerts`, 25 / 27 (open: 2d, 5a). RELEASED by the owner 2026-12-06 - relayed by the review session "Contacts sync and management review"
 ("give a workorder to the contact fix thread to fix all of it and continue"), then said in this thread: "build all and
 test all together". Everything is built first and tested in one pass at the end (`CLAUDE.md`, 2026-10-13).
 
@@ -112,29 +112,36 @@ tools.*
 
 ## 8. Each account's own fingerprint (refines 2a)
 
-- [ ] **8a** On each `contact_links` row, a hash of the account's own raw representation as last received or read
+- [x] **8a** On each `contact_links` row, a hash of the account's own raw representation as last received or read
   back: vCard text without PRODID, REV and the server's own X- properties for CardDAV; canonical JSON of the record
   without metadata and etag for Google and Graph.
-- [ ] **8b** On a pull: the same etag is unchanged. A different etag with the same hash is unchanged too: the
+- [x] **8b** On a pull: the same etag is unchanged. A different etag with the same hash is unchanged too: the
   version tag moves, no merge, no churn count. Only a different hash goes on to the `units()` merge.
-- [ ] **8c** Tests: a re-encoded picture, a label case change and a changed etag mask are each read as no change.
+- [x] **8c** Tests: a re-encoded picture, a label case change and a changed etag mask are each read as no change.
 
 ## 9. A Diagnose probe for each account
 
 Accounts > account > Diagnose, and `leasha accounts diagnose <account>`.
 
-- [ ] **9a** Write a throwaway contact ("Leasha probe <timestamp>", a picture, mixed-case labels, two emails marked
+- [x] **9a** Write a throwaway contact ("Leasha probe <timestamp>", a picture, mixed-case labels, two emails marked
   primary, a custom field, a long uid where the protocol takes one), read it back, delete it. Report by unit what the
   account dropped, renamed, re-encoded or added. Whether a contact imported with its original long uid fails at
   iCloud is UNCONFIRMED; the probe says.
-- [ ] **9b** The result is stored per account, used to propose capability settings the person confirms, and shown in
+*Note 2026-12-06: the proposal is words and a dict the person reads; nothing turns an account's options into
+a connector's capabilities yet, so a confirmed proposal cannot be stored - that would be a new order. The result
+is named beside a contact that does not settle ("Diagnose found: ...").*
+
+- [x] **9b** The result is stored per account, used to propose capability settings the person confirms, and shown in
   the sync log when a contact does not settle (2b).
-- [ ] **9c** It writes to a live account, so it runs only when the person asks, and the delete is verified.
-- [ ] **9d** Tests with fakes that rewrite labels, re-encode pictures and drop fields.
+- [x] **9c** It writes to a live account, so it runs only when the person asks, and the delete is verified.
+- [x] **9d** Tests with fakes that rewrite labels, re-encode pictures and drop fields.
 
 ## 10. Alerts on count drift and recovery
 
-- [ ] **10a** The check after each sync already counts both sides. One notice (tray or toast, and the sync log) when
+*Note 2026-12-06: the tray notice goes under the existing "an account has failed for 24 hours" switch (no
+switch of its own), and the notice is in the run's names and the Sync window, not in the saved run's plan.*
+
+- [x] **10a** The check after each sync already counts both sides. One notice (tray or toast, and the sync log) when
   an account's `in_step` turns false for 2 runs in a row; one when it comes back in step.
-- [ ] **10b** A notice is never repeated while the state has not changed.
-- [ ] **10c** Tests of the transitions.
+- [x] **10b** A notice is never repeated while the state has not changed.
+- [x] **10c** Tests of the transitions.

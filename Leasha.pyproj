@@ -117,6 +117,7 @@
   <ItemGroup>
     <Compile Include="app\__init__.py" />
     <Compile Include="app\accounts\__init__.py" />
+    <Compile Include="app\accounts\drift.py" />
     <Compile Include="app\accounts\engine.py" />
     <Compile Include="app\accounts\http.py" />
     <Compile Include="app\accounts\mail_index.py" />
@@ -124,6 +125,7 @@
     <Compile Include="app\accounts\mail_sync.py" />
     <Compile Include="app\accounts\oauth.py" />
     <Compile Include="app\accounts\policy.py" />
+    <Compile Include="app\accounts\probe.py" />
     <Compile Include="app\accounts\provider.py" />
     <Compile Include="app\accounts\providers\__init__.py" />
     <Compile Include="app\accounts\providers\_common.py" />
@@ -874,6 +876,7 @@
     <Compile Include="tests\unit\test_account_actions.py" />
     <Compile Include="tests\unit\test_account_activity.py" />
     <Compile Include="tests\unit\test_account_address.py" />
+    <Compile Include="tests\unit\test_account_fingerprint.py" />
     <Compile Include="tests\unit\test_account_limits.py" />
     <Compile Include="tests\unit\test_account_scheduler.py" />
     <Compile Include="tests\unit\test_account_scheduler_static.py" />
@@ -993,10 +996,12 @@
     <Compile Include="tests\unit\test_config.py" />
     <Compile Include="tests\unit\test_connection_per_thread.py" />
     <Compile Include="tests\unit\test_consumer_never_waits.py" />
+    <Compile Include="tests\unit\test_contact_drift_alerts.py" />
     <Compile Include="tests\unit\test_contact_import_match.py" />
     <Compile Include="tests\unit\test_contact_loader_and_journal.py" />
     <Compile Include="tests\unit\test_contact_master.py" />
     <Compile Include="tests\unit\test_contact_merge_undo.py" />
+    <Compile Include="tests\unit\test_contact_probe.py" />
     <Compile Include="tests\unit\test_contact_slash.py" />
     <Compile Include="tests\unit\test_contact_sync_engine.py" />
     <Compile Include="tests\unit\test_contact_sync_photos.py" />

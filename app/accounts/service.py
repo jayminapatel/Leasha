@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Iterable, Optional
 
+from app.accounts import drift
 from app.accounts import policy as pol
 from app.accounts.engine import ContactSyncEngine, SyncOutcome
 from app.accounts.http import (AllowedHosts, KeepAliveTransport, Meter, RetryingTransport, UrllibTransport,
@@ -509,6 +510,38 @@ class AccountService:
         return units(as_sent(project(card, caps, region), link.snapshot), caps, region) != units(
             link.snapshot, caps, region)
 
+    # --------------------------------------------------------------- diagnose
+    def diagnose_contacts(self, account_id: int) -> dict:
+        """Diagnose (WO settles 9a-9c): write one throwaway contact to the account, read it back, delete it and
+        verify the delete; store and return what the account did to it (`app.accounts.probe`). It writes to a
+        live account, so it runs only when the person asks; it waits for no sync and runs beside none - while
+        the account's contacts are syncing it writes nothing and says so. Nothing it finds is applied."""
+        from app.accounts import probe  # noqa: PLC0415
+        acct = self.accounts.get(int(account_id))
+        if acct is None:
+            raise ValueError(f"no account with id {account_id}")
+        name = acct.name or acct.address
+        claimed = self._claim([(acct.id, "contacts")])
+        if not claimed:
+            return probe.busy_result(name, self._clock())
+        try:
+            provider = self.engine.provider_for(acct)
+            try:
+                result = probe.diagnose(provider, self.hub.region, now=self._clock(), account=name,
+                                        account_kind=acct.provider,
+                                        server=str(acct.option("addressbook_url") or acct.option("server_url")
+                                                   or acct.server or ""))
+            finally:
+                try:
+                    provider.close()
+                except Exception:                          # noqa: BLE001
+                    pass
+        finally:
+            self._release(claimed)
+        result["account_id"] = acct.id
+        probe.store_result(self.store, acct.id, result)
+        return result
+
     def sync_now(self, account_id: Optional[int] = None, kind: Optional[str] = None, *,
                  trigger: str = "sync-now", approve_first: bool = False, allow_brake: bool = False,
                  cancel: Callable[[], bool] = lambda: False,
@@ -526,6 +559,7 @@ class AccountService:
                     outcomes += self.engine.sync([i for i, _ in claimed], trigger=trigger,
                                                  approve_first=approve_first, allow_brake=allow_brake,
                                                  cancel=cancel, progress=self._track(progress))
+                    drift.after_sync(self.store, outcomes, progress)   # WO settles 10a: drift notices
             finally:
                 self._release(claimed)
         if "mail" in kinds and self.mail_sync is not None:
@@ -676,6 +710,7 @@ class AccountService:
                     self._backup_before_sync([i for i, _ in claimed])
                     outcomes += self.engine.sync([i for i, _ in claimed], trigger=trigger, cancel=cancel,
                                                  progress=self._track(progress))
+                    drift.after_sync(self.store, outcomes, progress)   # WO settles 10a: drift notices
             finally:
                 self._release(claimed)
         for w in work:

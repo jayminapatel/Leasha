@@ -94,7 +94,7 @@ committed to `main` on the owner's word, or done in a `git worktree` under `.wor
 its own branch (`layer/<n>-<name>`, `fix/<short-name>`, `trial/<name>`) and merged by one
 thread; parallel helpers each get their own worktree, because two threads in one working copy
 collide. A merged branch is deleted, here and on GitHub. The index schema is at version
-**45** (`CURRENT_VERSION` in `app/storage/migrations.py`).
+**47** (`CURRENT_VERSION` in `app/storage/migrations.py`).
 
 **Commits** — Conventional Commits, so the changelog can be assembled from history:
 

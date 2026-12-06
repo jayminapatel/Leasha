@@ -22,6 +22,29 @@ __all__ = ["fail", "check_ok", "parse_time", "encode_token", "decode_token", "pa
            "error_text"]
 
 
+#: What a JSON record carries that is the server's bookkeeping, never the person's content (1w 8a).
+FINGERPRINT_DROP = frozenset({"etag", "metadata", "@odata.etag", "@odata.context", "changeKey",
+                              "lastModifiedDateTime", "@odata.type"})
+
+
+def json_fingerprint(record: Any, *extra: str, drop: frozenset = FINGERPRINT_DROP) -> str:
+    """The account's own fingerprint of a JSON record: canonical JSON without the bookkeeping keys (at any depth),
+    hashed - the same content gives the same fingerprint whatever the etag (vdirsyncer's `hash_item`)."""
+    import hashlib  # noqa: PLC0415
+
+    def clean(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: clean(x) for k, x in v.items() if k not in drop}
+        if isinstance(v, list):
+            return [clean(x) for x in v]
+        return v
+
+    text = json.dumps(clean(record), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    for e in extra:
+        text += "\n" + (e or "")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
 def error_text(resp: HttpResponse) -> str:
     """A short, safe description of a failed response (never the whole body)."""
     try:

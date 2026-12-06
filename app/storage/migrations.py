@@ -38,7 +38,7 @@ SCHEMA_BASELINE_VERSION = 4
 Not `CURRENT_VERSION`: see the note beside the seed in `schema.sql`.
 """
 
-CURRENT_VERSION = 46
+CURRENT_VERSION = 47
 
 def _v2_usage_logging(conn: sqlite3.Connection) -> None:
     """Add `searches` and `search_hits` (see schema.sql for why they exist).
@@ -2312,6 +2312,20 @@ def _v46_contact_sync_that_settles(conn: sqlite3.Connection) -> None:
                          [(by_sha(r[1]), by_sha(r[2]), r[0]) for r in rows])
 
 
+def _v47_account_fingerprint(conn: sqlite3.Connection) -> None:
+    """Each account's own fingerprint of a contact (work order contact-sync-that-settles, 8a).
+
+    **`contact_links.fingerprint`.** A hash of the record as the account itself last gave it -
+    the vCard text without the server's own bookkeeping (PRODID, REV, its X- properties), or
+    the record's JSON without its etag and metadata - so a record whose version moved but
+    whose content did not is known unchanged without comparing it (vdirsyncer's `is_changed`).
+    '' when not known: the content is compared, as before. Additive and idempotent.
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(contact_links)")}
+    if "fingerprint" not in cols:
+        conn.execute("ALTER TABLE contact_links ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''")
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     2: _v2_usage_logging,
     3: _v3_knowledge_graph,
@@ -2358,6 +2372,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     44: _v44_pile_cover,
     45: _v45_pile_anchors,
     46: _v46_contact_sync_that_settles,
+    47: _v47_account_fingerprint,
 }
 
 #: Released migrations that open and close transactions of their own -

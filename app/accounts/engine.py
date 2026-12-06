@@ -609,7 +609,8 @@ class ContactSyncEngine:
             cid = hub.create(rc.card, actor=actor, sync_id=ctx.run_id, edited_at=remote_ms,
                              source=actor, source_ref=rc.remote_id)
             hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version,
-                         snapshot=_taken(remote_card, rc.card), hub_rev=hub.contact_meta(cid)["rev"], state="synced")
+                         snapshot=_taken(remote_card, rc.card), hub_rev=hub.contact_meta(cid)["rev"], state="synced",
+                         fingerprint=rc.fingerprint)
             return
         if link.state in ("pending_remove",):
             return
@@ -627,12 +628,21 @@ class ContactSyncEngine:
             # label in another case, a vendor field) into a write on every run - 62 to 143 contacts rewritten to
             # the Leasha book each sync. A record that changed carries a new version, and is compared below.
             return
+        if (base is not None and link.state == "synced" and rc.fingerprint and link.fingerprint
+                and rc.fingerprint == link.fingerprint):
+            # A new version, the same record (1w 8b, vdirsyncer's `is_changed`): the account re-saved it, or its
+            # etag depends on what was asked for. Its own form without the server's bookkeeping is unchanged, so
+            # nothing is merged and nothing counts as churn; only the version moves.
+            if not ctx.dry and rc.version != link.version_tag:
+                hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version, snapshot=base,
+                             hub_rev=link.hub_rev, state="synced", fingerprint=rc.fingerprint)
+            return
         if base is not None:
             was, now = units(base, caps, hub.region), units(remote_card, caps, hub.region)
             if was == now:
                 if not ctx.dry and rc.version and rc.version != link.version_tag:
                     hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version,
-                                 snapshot=base, hub_rev=link.hub_rev, state="synced")
+                                 snapshot=base, hub_rev=link.hub_rev, state="synced", fingerprint=rc.fingerprint)
                 return                                        # the account side did not change
             # The account now holds what Leasha holds (a picture read for the first time, a value both sides
             # took): nothing to merge, nothing to count as churn - the base simply moves (2026-12-06).
@@ -640,7 +650,8 @@ class ContactSyncEngine:
             if own is not None and units(as_sent(project(own, caps, hub.region), base), caps, hub.region) == now:
                 if not ctx.dry:
                     hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version,
-                                 snapshot=_taken(remote_card, as_sent(project(own, caps, hub.region), base)), hub_rev=link.hub_rev, state="synced")
+                                 snapshot=_taken(remote_card, as_sent(project(own, caps, hub.region), base)), hub_rev=link.hub_rev, state="synced",
+                                 fingerprint=rc.fingerprint)
                 return
             ctx.churned += 1
             ctx.churn[_change_shape(was, now)] += 1
@@ -667,6 +678,7 @@ class ContactSyncEngine:
                        edited_at=max(meta["edited_at"], remote_ms))
         rev = hub.contact_meta(cid)["rev"]
         hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version, snapshot=_taken(remote_card, res.card),
+                     fingerprint=rc.fingerprint,
                      hub_rev=-1 if res.push_needed else rev, state="synced")
 
     def _account_picture_first(self, cid: int, acct: Account, base: Optional[Card], local: Card,
@@ -992,7 +1004,7 @@ class ContactSyncEngine:
                 continue
             why = self._still_differs(w[1], w[2], provider)
             ctx.plan.not_settling += 1
-            ctx.plan.note("not_settling", f"{self._name(w[2])} at {acct.name}: {why}")
+            ctx.plan.note("not_settling", f"{self._name(w[2])} at {acct.name}: {why}{self._probe_says(acct)}")
             said.append((json.dumps({"why": why, "at": int(self._clock() * 1000)}), w[2], acct.id))
         if said and not ctx.dry:
             with self.store.write() as c:
@@ -1002,6 +1014,16 @@ class ContactSyncEngine:
             _log.warning("{}: {} contact(s) not settling - written {} runs in a row and still different; not "
                          "written again until edited in Leasha", acct.name, len(said), NOT_SETTLING_AFTER)
         return kept
+
+    def _probe_says(self, acct: Account) -> str:
+        """What the account's last Diagnose found, beside a contact that does not settle (1w 9b): often the why."""
+        try:
+            from app.accounts import probe  # noqa: PLC0415
+            result = probe.stored_result(self.store, acct.id)
+            words = probe.propose(result)["words"] if result else []
+        except Exception:                                     # noqa: BLE001 - a hint, never a failure
+            return ""
+        return f" (Diagnose found: {' '.join(words[:2])})" if words else ""
 
     def _still_differs(self, link: Any, cid: int, provider: ContactProvider) -> str:
         """What still differs between Leasha's card and the account's last copy, by unit, in a few words."""
@@ -1121,7 +1143,7 @@ class ContactSyncEngine:
             _log.debug("progress of run {} not saved", out.run_id, exc_info=True)
 
     def _settle(self, cid: int, acct: Account, *, remote_id: Optional[str], version_tag: str,
-                snapshot: Optional[Card], hub_rev: int, conn: Any = None) -> None:
+                snapshot: Optional[Card], hub_rev: int, conn: Any = None, fingerprint: str = "") -> None:
         """Record a write as agreed - unless the contact went to the Bin while it was being written, in which
         case it stays on its way out of the account (1t: a push marked six binned contacts synced again)."""
         c = conn or self.store.conn
@@ -1129,7 +1151,8 @@ class ContactSyncEngine:
                         "ON l.contact_id = c.id AND l.account_id = ? WHERE c.id = ?", (acct.id, cid)).fetchone()
         leaving = row is not None and (row["deleted_at"] is not None or row["state"] == "pending_remove")
         self.hub.set_link(cid, acct.id, remote_id=remote_id, version_tag=version_tag, snapshot=snapshot,
-                          hub_rev=hub_rev, state="pending_remove" if leaving else "synced", conn=conn)
+                          hub_rev=hub_rev, state="pending_remove" if leaving else "synced", conn=conn,
+                          fingerprint=fingerprint)
 
     def _remote_delete(self, acct: Account, provider: ContactProvider, link: Any, ctx: _Ctx) -> None:
         if link.remote_id:
@@ -1180,8 +1203,8 @@ class ContactSyncEngine:
         rev = self.hub.contact_meta(cid)["rev"]
         sent = project(card, provider.caps, self.hub.region)
         remote_id, version = provider.create(sent)
-        held, version = self._read_back(provider, remote_id, sent, version)
-        self._settle(cid, acct, remote_id=remote_id, version_tag=version, snapshot=held, hub_rev=rev)
+        held, version, fp = self._read_back(provider, remote_id, sent, version)
+        self._settle(cid, acct, remote_id=remote_id, version_tag=version, snapshot=held, hub_rev=rev, fingerprint=fp)
         ctx.plan.create_out += 1
 
     def _held_after_write(self, provider: ContactProvider, remote_id: str, sent: Card) -> Card:
@@ -1193,17 +1216,20 @@ class ContactSyncEngine:
         read-back keeps the base honest: Leasha keeps the extra, the account never had it."""
         return self._read_back(provider, remote_id, sent, "")[0]
 
-    def _read_back(self, provider: ContactProvider, remote_id: str, sent: Card, version: str) -> tuple[Card, str]:
+    def _read_back(self, provider: ContactProvider, remote_id: str, sent: Card,
+                   version: str) -> tuple[Card, str, str]:
         """The merge base after a write and the version to remember: the read-back's own version when it has one,
         because that is what the next pull returns (a Google etag depends on the fields asked for; Outlook's
-        changeKey moves again when a picture is put on the record). Otherwise the write's answer."""
+        changeKey moves again when a picture is put on the record). Otherwise the write's answer. And the read-back's
+        fingerprint (1w 8a), '' when there was none."""
         try:
             fresh = provider.get(remote_id)
             if fresh is not None and fresh.card is not None:
-                return _base(project(fresh.card, provider.caps, self.hub.region), sent), (fresh.version or version)
+                return (_base(project(fresh.card, provider.caps, self.hub.region), sent), (fresh.version or version),
+                        fresh.fingerprint)
         except Exception:                                     # noqa: BLE001 - the base falls back to what was sent
             _log.debug("read-back of {} failed; using what was sent", remote_id, exc_info=True)
-        return _base(sent, sent), version
+        return _base(sent, sent), version, ""
 
     def _remote_update(self, acct: Account, provider: ContactProvider, link: Any, cid: int, ctx: _Ctx) -> None:
         caps = provider.caps
@@ -1220,7 +1246,7 @@ class ContactSyncEngine:
             if link.snapshot is not None and units(as_sent(sent, link.snapshot), caps, hub.region) == units(
                     link.snapshot, caps, hub.region):
                 self._settle(cid, acct, remote_id=link.remote_id, version_tag=link.version_tag,
-                             snapshot=link.snapshot, hub_rev=rev)
+                             snapshot=link.snapshot, hub_rev=rev, fingerprint=link.fingerprint)
                 return
             try:
                 version = provider.update(link.remote_id, link.version_tag, sent)
@@ -1233,8 +1259,9 @@ class ContactSyncEngine:
                     return
                 self._inbound(acct, provider, fresh, ctx)
                 continue
-            held, version = self._read_back(provider, link.remote_id, sent, version)
-            self._settle(cid, acct, remote_id=link.remote_id, version_tag=version, snapshot=held, hub_rev=rev)
+            held, version, fp = self._read_back(provider, link.remote_id, sent, version)
+            self._settle(cid, acct, remote_id=link.remote_id, version_tag=version, snapshot=held, hub_rev=rev,
+                         fingerprint=fp)
             ctx.plan.update_out += 1
             ctx.pushed.add(cid)
             return
@@ -1507,7 +1534,7 @@ class _Pusher:
                     if link.snapshot is not None and units(as_sent(sent, link.snapshot), caps, region) == units(
                             link.snapshot, caps, region):
                         e._settle(cid, self.acct, remote_id=link.remote_id, version_tag=link.version_tag,
-                                  snapshot=link.snapshot, hub_rev=meta["rev"])
+                                  snapshot=link.snapshot, hub_rev=meta["rev"], fingerprint=link.fingerprint)
                         continue
                     jobs.append((link, cid, (link.remote_id, link.version_tag, sent), meta["rev"]))
                 else:
@@ -1540,8 +1567,10 @@ class _Pusher:
         # The merge base of each write, worked out before the write lock is taken (a read-back is a request).
         bases: list[Optional[Card]] = []
         versions: list[str] = []                              # what the next pull will say (1w 2a)
+        prints: list[str] = []                                # and the account's fingerprint of it (1w 8a)
         for (link, _cid, payload, _rev), r in zip(jobs, results):
             versions.append(r.version or "")
+            prints.append(r.fingerprint if r.card is not None else "")
             if not r.ok or kind == "delete":
                 bases.append(None)
                 continue
@@ -1552,15 +1581,16 @@ class _Pusher:
             elif fetched.get(rid) is not None and fetched[rid].card is not None:
                 bases.append(_base(project(fetched[rid].card, caps, region), sent))
                 versions[-1] = fetched[rid].version or versions[-1]
+                prints[-1] = fetched[rid].fingerprint
             elif callable(get_many):
                 bases.append(_base(sent, sent))                # the batch read failed: what was sent
             else:
-                held, versions[-1] = e._read_back(provider, rid, sent, versions[-1])
+                held, versions[-1], prints[-1] = e._read_back(provider, rid, sent, versions[-1])
                 bases.append(held)
         retry: list[tuple[Any, int]] = []
         give_up: Optional[AppError] = None
         with e.store.batch() as conn:
-            for (link, cid, payload, rev), r, held, version in zip(jobs, results, bases, versions):
+            for (link, cid, payload, rev), r, held, version, fp in zip(jobs, results, bases, versions, prints):
                 if r.conflict:
                     retry.append((link, cid))
                     continue
@@ -1578,7 +1608,8 @@ class _Pusher:
                     self._wrote(cid)
                     continue
                 rid = r.remote_id or (link.remote_id if link is not None else "")
-                e._settle(cid, self.acct, remote_id=rid, version_tag=version, snapshot=held, hub_rev=rev, conn=conn)
+                e._settle(cid, self.acct, remote_id=rid, version_tag=version, snapshot=held, hub_rev=rev, conn=conn,
+                          fingerprint=fp)
                 if kind == "create":
                     self.ctx.plan.create_out += 1
                 else:

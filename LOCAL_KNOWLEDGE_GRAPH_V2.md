@@ -225,7 +225,7 @@ Built since: folder watching (`app.cli watch`, a child process started from the 
 off by default); the Indexing page *What gets read*, with `MAIL_ATTACHMENTS` deciding what is read
 from an email attachment; the Chat tab (`app/chat`); local models on ONNX Runtime
 (`app/ort`); and accounts, the contact hub and live mail (below). The schema is at
-`CURRENT_VERSION = 46`. `docs/TECHNICAL_REFERENCE.html` describes
+`CURRENT_VERSION = 47`. `docs/TECHNICAL_REFERENCE.html` describes
 the architecture as it stands; where it and this document disagree on an authority question, this
 document wins and should be corrected.
 
