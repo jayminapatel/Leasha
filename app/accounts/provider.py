@@ -110,6 +110,8 @@ class RemoteContact:
     version: str = ""                  # etag / change key
     card: Optional[Card] = None        # None: deleted at the account
     edited_at: float = 0.0             # the account's own edit time, 0 if unknown
+    fingerprint: str = ""              # a hash of the account's own form of the record, server bookkeeping
+                                       # left out (1w 8a); '' when the connector does not give one
 
 
 @dataclass
@@ -132,6 +134,7 @@ class WriteResult:
     card: Optional[Card] = None
     conflict: bool = False
     error: Optional[Any] = None                 # an `AppError`
+    fingerprint: str = ""                       # the account's own hash of `card`, when `card` is given (1w 8a)
 
 
 @runtime_checkable

@@ -1,6 +1,6 @@
 # Handoff
 
-**Doc version:** 7.196 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 7.197 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
 
 Read this first if you are picking the project up cold - a new machine, a new chat, a new
 person, or yourself in three months. It answers: where is it, what works, what is next, and
@@ -69,6 +69,8 @@ could not start at all: `load_settings` refuses before logging exists, so there 
 line, no traceback and no window.
 
 ## 3. Current state
+
+**2026-12-06 - work order 1w items 8-10 ("Yes, start 8-10").** Branch `feat/contact-sync-fingerprint-probe-alerts`. Built: `RemoteContact.fingerprint` and `contact_links.fingerprint` (schema **47**) - a moved version with an unchanged fingerprint is not merged; Diagnose (`app/accounts/probe.py`, the Contacts tab button, `leasha accounts diagnose`; result in `contacts:probe:<id>`); drift notices (`app/accounts/drift.py`, state `contacts:drift:<id>`). **Traps:** Diagnose writes to a live account - it takes the sync claim, but a sync in another process (the app while the CLI runs) could pull the probe contact in before it is deleted; the long-uid test uses `CardDavProvider` private methods. Drift toasts share the 24-hour-failure switch. **UNVERIFIED:** the probe has never run against a real Google, Outlook, CardDAV or iCloud account; whether a fingerprint holds steady on each real server (an iCloud picture link that changes per request would only make it fall back to comparing content).
 
 **2026-12-06 - work order 1w, contact sync that settles (released by the owner via the review session "Contacts sync and management review"; "build all and test all together").** Same branch `fix/contact-sync-photos`. Built: the catch-up storm stopped (about 8,500 catch-up runs 24 Oct-1 Nov; `policy.catch_up_due` now takes the account's state), version-first pulls, the not-settling breaker (`contact_links.push_streak`, `push_streak_run`, `not_settling`; `leasha contacts settle-again`), CardDAV batches on 4 connections, the cached duplicate scan, and the journal by picture sha with daily pruning (schema **46**; the migration converts the existing journal - 68 MB of the 97 MB backup, 30,494 entries - on first start; the file shrinks only at the next VACUUM). Also the count gap (642 vs 1,642: the mirror waited for all 36 duplicate groups; now only their 152 contacts wait) and the Sync window's step log. **Open:** 2d (the owner's second Sync now writes 0 everywhere) and 5a (merge the safe duplicates - asked first, backup first) need the owner; items 8-10 were added the same day (an account fingerprint, a Diagnose probe, drift alerts) and are not built. **UNVERIFIED:** whether iCloud and dav.privateemail.com take 4 connections without 429s; how long migration 46 takes on the owner's journal. **Trap:** the schedule now waits for Allow while the changes-held guard holds - an account can sit unsynced until someone presses it.
 

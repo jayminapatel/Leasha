@@ -26,7 +26,32 @@ from typing import Iterable, Iterator, Optional
 
 from app.contacts.card import SERVER_INTERNAL_PREFIXES, Card, Field, Photo, display_name, is_server_internal
 
-__all__ = ["parse", "parse_one", "dumps", "dump_many", "split_cards", "SERVER_INTERNAL_PREFIXES"]
+__all__ = ["parse", "parse_one", "dumps", "dump_many", "split_cards", "SERVER_INTERNAL_PREFIXES", "fingerprint"]
+
+
+#: Properties a server writes about its own copy, never the person's content (1w 8a; vdirsyncer's IGNORE_PROPS).
+_FINGERPRINT_SKIP = frozenset({"PRODID", "REV", "X-RADICALE-NAME"})
+
+
+def fingerprint(text: str, *extra: str) -> str:
+    """The account's own fingerprint of a vCard: its text, unfolded, without PRODID, REV and the server's own
+    `X-` properties, hashed. The same card re-saved with a new etag has the same fingerprint (1w 8a)."""
+    import hashlib  # noqa: PLC0415
+    import re as _re  # noqa: PLC0415
+
+    unfolded = _re.sub(r"\r?\n[ \t]", "", text or "")
+    kept = []
+    for line in unfolded.splitlines():
+        line = line.rstrip()
+        if not line:
+            continue
+        name = _re.split(r"[;:]", line, 1)[0]
+        bare = name.split(".", 1)[-1].upper()                 # "item1.X-ABLABEL" -> "X-ABLABEL"
+        if bare in _FINGERPRINT_SKIP or _server_internal(bare):
+            continue
+        kept.append(line)
+    body = "\n".join(kept + [e or "" for e in extra])
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
 
 
 def _server_internal(name: str) -> bool:

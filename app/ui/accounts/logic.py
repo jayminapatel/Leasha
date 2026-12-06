@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from app.accounts import drift
 from app.accounts import policy as pol
 
 __all__ = [
@@ -415,6 +416,13 @@ def toasts_for(settings: Any, statuses: Iterable[Any], outcomes: Iterable[Any], 
         if plan is not None and (plan.conflicts or plan.held_conflicts) and settings.notify_conflict:
             add(f"conflict:{o.account_id}:{o.run_id}", "Changed in two places",
                 f"{o.account_name}: a contact was changed in two places. Open Contacts to see it.")
+        # WO "contact sync that settles" 10a: the check out of step 2 syncs in a row, or back in step
+        # (`app.accounts.drift`). Said once per change of state (10b); under the account-trouble switch.
+        names = (getattr(plan, "names", None) or {}) if plan is not None else {}
+        if settings.notify_failed_24h:
+            for kind, bucket in drift.BUCKETS.items():
+                for text in names.get(bucket) or []:
+                    add(f"{bucket}:{o.account_id}:{o.run_id}", drift.TITLES[kind], str(text))
     for st in statuses or ():
         a = st.account
         exp = a.options.get("signin_expires_at")
@@ -431,7 +439,8 @@ def toasts_for(settings: Any, statuses: Iterable[Any], outcomes: Iterable[Any], 
             persistent.add(key)
             add(key, "Sync is failing", f"{a.name} has not synced for more than 24 hours. "
                 "Open Settings > Accounts to see why.")
-    told.intersection_update(persistent | {k for k in told if k.startswith(("brake:", "conflict:"))})
+    told.intersection_update(persistent | {k for k in told if k.startswith(
+        ("brake:", "conflict:") + tuple(f"{b}:" for b in drift.BUCKETS.values()))})
     return out
 
 

@@ -326,9 +326,11 @@ class GraphContactsProvider:
         return body
 
     def _remote(self, c: dict[str, Any], folder_name: str) -> RemoteContact:
-        return RemoteContact(remote_id=c.get("id", ""), version=c.get("changeKey", ""),
-                             card=self._card(c, folder_name),
-                             edited_at=_common.parse_time(c.get("lastModifiedDateTime")))
+        card = self._card(c, folder_name)
+        return RemoteContact(remote_id=c.get("id", ""), version=c.get("changeKey", ""), card=card,
+                             edited_at=_common.parse_time(c.get("lastModifiedDateTime")),
+                             fingerprint=_common.json_fingerprint(c, folder_name,
+                                                                  card.photo.tag if card.photo else ""))
 
     # -- pictures -----------------------------------------------------------
 

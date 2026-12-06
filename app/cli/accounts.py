@@ -17,6 +17,7 @@ Order 1k 1g and section 10 (rule 8: the command line ships before the window).
                     [--enrich-vcards|-calendar|-linkedin|-documents|-read-originals yes|no]
                     [--enrich-max-months N] [--enrich-repeat-days N] [--enrich-tick-from F] [--enrich-hide-below F]
     accounts due                          what the schedule would start now (starts nothing)
+    accounts diagnose <account>           write a test contact, read it back, delete it; say what the account did
 
 A password is never an argument (it would sit in shell history and in the run log):
 it is read from the terminal without echo, or from stdin with `--password-stdin`.
@@ -330,6 +331,23 @@ def _dispatch(args: argparse.Namespace, svc: Any) -> int:
             bad += 0 if report.in_sync else 1
         return EXIT_OK if not bad else EXIT_ERROR
 
+    if action == "diagnose":
+        # WO settles 9c: typing the command is the ask - it writes one test contact to the account and deletes it.
+        from app.accounts.probe import report_lines  # noqa: PLC0415
+        from app.core.errors import AppErrorException  # noqa: PLC0415
+        acct = _resolve(svc, args.account)
+        try:
+            result = svc.diagnose_contacts(acct.id)
+        except AppErrorException as exc:
+            print(f"{acct.name}: {exc.error.message}", file=sys.stderr)
+            return EXIT_ERROR
+        if as_json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            for line in report_lines(result):
+                print(line)
+        return EXIT_OK if result.get("ok") else EXIT_ERROR
+
     if action == "due":
         work = svc.due_work(datetime.now())
         for w in work:
@@ -351,6 +369,10 @@ def add_accounts_parser(sub: argparse._SubParsersAction, common: argparse.Argume
     vf = a.add_parser("verify", parents=[common],
                       help="read-only: compare an account's contacts with what is linked here")
     vf.add_argument("account", nargs="?", help="one account (default: every account that syncs contacts)")
+    dg = a.add_parser("diagnose", parents=[common],
+                      help="write a test contact to an account, read it back and delete it; "
+                           "report what the account kept, renamed, re-encoded or dropped")
+    dg.add_argument("account")
 
     add = a.add_parser("add", parents=[common], help="connect an account")
     add.add_argument("provider", choices=["google", "microsoft", "apple", "imap", "carddav"])

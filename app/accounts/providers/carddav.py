@@ -600,8 +600,10 @@ class CardDavProvider:
             for name, etag, text, info in contacts:               # groups of this batch are known now
                 uid = info.uid or name
                 card = self._card(text, uid)
-                self._i[name] = [etag, uid, "c", _sig(self._groups_of(uid))]
-                changes.append(RemoteContact(remote_id=name, version=etag, card=card, edited_at=info.rev))
+                sig = _sig(self._groups_of(uid))
+                self._i[name] = [etag, uid, "c", sig]
+                changes.append(RemoteContact(remote_id=name, version=etag, card=card, edited_at=info.rev,
+                                             fingerprint=vcard.fingerprint(text, sig)))
             if not plan["f"]:
                 # Contacts delivered earlier may belong to a group card that came later.
                 stale = [n for n, e in self._i.items()
@@ -643,7 +645,8 @@ class CardDavProvider:
         if info.is_group:
             return None
         uid = info.uid or remote_id
-        return RemoteContact(remote_id=remote_id, version=etag, card=self._card(text, uid), edited_at=info.rev)
+        return RemoteContact(remote_id=remote_id, version=etag, card=self._card(text, uid), edited_at=info.rev,
+                             fingerprint=vcard.fingerprint(text, _sig(self._groups_of(uid))))
 
     def _body_for(self, card: Card, uid: str) -> bytes:
         out = card.copy()
@@ -923,7 +926,8 @@ class CardDavProvider:
                     continue
                 uid = info.uid or name
                 found[name] = RemoteContact(remote_id=name, version=etag, card=self._card(text, uid),
-                                            edited_at=info.rev)
+                                            edited_at=info.rev,
+                                            fingerprint=vcard.fingerprint(text, _sig(self._groups_of(uid))))
         return found
 
     def list_ids(self) -> dict[str, tuple[str, str]]:

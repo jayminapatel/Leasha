@@ -31,7 +31,7 @@ from app.ui.widgets.select_all import SelectBar
 from app.ui.widgets.settings_row import add_row
 from app.ui.widgets.row_ring import install_row_ring
 
-__all__ = ["AccountPanel", "ask_remove", "choose_from"]
+__all__ = ["AccountPanel", "ask_remove", "choose_from", "show_report"]
 
 
 # ------------------------------------------------------------ worker bodies
@@ -60,6 +60,10 @@ def _test(factory: Any, account_id: int) -> Any:
 def _verify(factory: Any, account_id: int) -> Any:
     svc = factory()
     return svc.verify_contacts(svc.accounts.get(account_id))
+
+
+def _diagnose(factory: Any, account_id: int) -> Any:
+    return factory().diagnose_contacts(account_id)
 
 
 def _fix_check(factory: Any, account_id: int) -> None:
@@ -168,6 +172,18 @@ def choose_from(parent: Optional[QWidget], title: str, names: list[str], chosen:
         return None
     return [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())
             if tree.topLevelItem(i).checkState(0) == Qt.CheckState.Checked]
+
+
+def show_report(parent: Optional[QWidget], title: str, lines: list[str], bad: bool = False) -> None:
+    """Diagnose's report, in a box the person closes (WO settles 9a). Tests replace this function."""
+    from PySide6.QtWidgets import QMessageBox  # noqa: PLC0415
+
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning if bad else QMessageBox.Icon.Information)
+    box.setWindowTitle(title)
+    box.setText(lines[0] if lines else title)
+    box.setInformativeText("\n".join(lines[1:]))
+    box.exec()
 
 
 def ask_password(parent: Optional[QWidget], who: str) -> Optional[str]:
@@ -407,6 +423,10 @@ class AccountPanel(QGroupBox):
         self.verify_button = btn("Check this account's contacts", "circle-check",
                                  tip="Compare what the account holds with what is linked here. Changes nothing")
         add_row(form, self.verify_button)
+        self.diagnose_button = btn("Diagnose", "stethoscope",
+                                   tip="Write a test contact to the account, read it back and delete it, "
+                                       "to see what the account keeps")
+        add_row(form, self.diagnose_button)
         self.kept = QLabel("")
         self.last_changes = QLabel("")
         self.last_changes.setWordWrap(True)
@@ -422,6 +442,7 @@ class AccountPanel(QGroupBox):
 
         self.sync_contacts_button.clicked.connect(lambda: self.sync_requested.emit(self._id, "contacts"))
         self.verify_button.clicked.connect(self._verify)
+        self.diagnose_button.clicked.connect(self._diagnose)
         self.direction.currentIndexChanged.connect(self._direction_changed)
         self.groups_all.toggled.connect(self._groups_mode)
         self.choose_groups.clicked.connect(
@@ -676,6 +697,32 @@ class AccountPanel(QGroupBox):
         self._say("Checking…")
         self.backend.call(_verify, self.backend.factory, self._id,
                           done=lambda report: self._say(report.summary(), not report.in_sync), fail=self._error)
+
+    def _diagnose(self) -> None:
+        """WO settles 9a-9c: asked first, because it writes to the live account; run on a worker."""
+        if self._account is None:
+            return
+        if not parts.confirm(
+                self, "Diagnose this account?",
+                f"Leasha writes one test contact to {self._account.name}, reads it back and deletes it, to see "
+                "what the account keeps, renames, re-encodes or drops. Your own contacts are not touched. If the "
+                "delete fails you are told the test contact's name, so you can remove it there.", "Diagnose"):
+            return
+        self._say("Diagnosing…")
+        self.backend.call(_diagnose, self.backend.factory, self._id, done=self._diagnosed, fail=self._error)
+
+    def _diagnosed(self, result: Any) -> None:
+        from app.accounts.probe import report_lines  # noqa: PLC0415
+        lines = report_lines(result)
+        bad = not result.get("ok")
+        if result.get("left_behind"):
+            self._say(f"A test contact may be left at the account: \"{result['left_behind']}\". Please delete it "
+                      "there.", True)
+        elif bad:
+            self._say("Diagnose did not finish: " + "; ".join(result.get("errors") or []), True)
+        else:
+            self._say("Diagnose finished. The test contact was deleted.")
+        show_report(self, "Diagnose", lines, bad)
 
     def _remove(self) -> None:
         if self._account is None:

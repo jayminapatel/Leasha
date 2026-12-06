@@ -275,3 +275,19 @@ def test_a_held_contact_still_takes_an_edit_pulled_from_another_account(world):
     _ping(world, cid, 9, f"account:{h}")                      # Home's edit, taken into Leasha
     assert only(world.sync([g]), g).plan.update_out == 1      # and carried to Google after all
     assert world.engine.not_settling(g) == []
+
+
+def test_a_contact_that_does_not_settle_is_named_with_what_diagnose_found(world):
+    from app.accounts import probe
+    g = world.account("Google")
+    world.servers[g].add(person("Ann", "Lee"))
+    world.sync()
+    cid = world.hub.all_cards()[0][0]
+    found = {"ok": True, "units": {"renamed": [{"sent": "LinkedIn", "got": "linkedin", "case_only": True}],
+                                   "dropped": [], "reencoded": [], "added": [], "changed": [], "kept": []}}
+    world.store.set_state(probe.STATE_KEY.format(account_id=g), __import__("json").dumps(found))
+    words = probe.propose(found)["words"]
+    for n in range(4):
+        _ping(world, cid, n, f"account:{g}")
+        out = only(world.sync(), g)
+    assert words and any(f"Diagnose found: {words[0]}" in n for n in out.plan.names["not_settling"])

@@ -420,7 +420,7 @@ class GooglePeopleProvider:
         for src in meta.get("sources") or []:
             edited = max(edited, _common.parse_time(src.get("updateTime")))
         return RemoteContact(remote_id=rid, version=person.get("etag", ""), card=self._to_card(person),
-                             edited_at=edited)
+                             edited_at=edited, fingerprint=_common.json_fingerprint(person))
 
     # -- ContactProvider ----------------------------------------------------
 
@@ -564,7 +564,8 @@ class GooglePeopleProvider:
                 continue
             person = self._created_photo(person["resourceName"], cards[i], person)
             rc = self._remote(person)
-            out.append(WriteResult(ok=True, remote_id=rc.remote_id, version=rc.version, card=rc.card))
+            out.append(WriteResult(ok=True, remote_id=rc.remote_id, version=rc.version, card=rc.card,
+                                   fingerprint=rc.fingerprint))
         return out
 
     def _created_photo(self, rid: str, card: Card, person: dict[str, Any]) -> dict[str, Any]:
@@ -592,7 +593,7 @@ class GooglePeopleProvider:
                 raise
             return WriteResult(error=exc.error)
         rc = self._remote(person)
-        return WriteResult(ok=True, remote_id=rid, version=rc.version, card=rc.card)
+        return WriteResult(ok=True, remote_id=rid, version=rc.version, card=rc.card, fingerprint=rc.fingerprint)
 
     def update_many(self, items: list[tuple[str, str, Card]]) -> list[WriteResult]:
         if not items:
