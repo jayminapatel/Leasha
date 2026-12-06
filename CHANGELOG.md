@@ -1,6 +1,6 @@
 # Changelog
 
-**Doc version:** 4.156 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 4.157 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
 
 All notable changes to this project are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
@@ -16,6 +16,17 @@ versioning follows the scheme in `docs/VERSIONING.md`.
 > than sitting beside it. Heading text is untouched.
 
 ## [Unreleased]
+
+### A contact's details always show whole, in the editor and the read view (2026-12-06)
+
+The owner, with a screenshot of the editor: the numbers and emails were cut to a few characters (".com", "4751") and the address boxes to "To..." and "Riyad".
+
+- **The Default marker on an email or phone row is an icon**, filled solid on the default row and outlined on the others. Its words ("Default", "Set default") are its tooltip and what a screen reader hears.
+- **A value sits beside its label while it fits there whole, and on a line of its own under the label when it does not**, for every kind of detail. It is checked again on every resize and every keystroke.
+- **An address puts two boxes on a line while each still shows what it holds, and one box on a line when the panel is narrower than that.**
+- **The read view wraps a long email or web address at its dots and slashes** instead of cutting it off. Copy and a screen reader still get exactly the text, with no hidden break characters.
+
+`tests/unit/test_contact_rows_show_whole.py`. Also: seven tests measured over 1 s in each of their last three runs are marked `slow`, and the geometry guard's allow-list loses the address indent that is now a named constant.
 
 ### Each account's own fingerprint, a Diagnose probe, and a notice when an account drifts (2026-12-06)
 

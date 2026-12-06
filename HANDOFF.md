@@ -1,6 +1,6 @@
 # Handoff
 
-**Doc version:** 7.197 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
+**Doc version:** 7.198 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
 
 Read this first if you are picking the project up cold - a new machine, a new chat, a new
 person, or yourself in three months. It answers: where is it, what works, what is next, and
@@ -69,6 +69,8 @@ could not start at all: `load_settings` refuses before logging exists, so there 
 line, no traceback and no window.
 
 ## 3. Current state
+
+**2026-12-06 - a contact's details always show whole (owner, with a screenshot: "the numbers etc dont display make the default just a icon and arrange so it always shows ... in edit and view").** Branch `fix/contact-editor-rows`. `app/ui/contacts/fields.py`: the Default marker is icon-only (its words stay its text, tooltip and accessible name "Main email"/"Main phone"); `FieldRow._place` puts the value beside the label only while it fits whole, otherwise on its own line; an address lays out two boxes to a line or one. `app/ui/contacts/reader.py`: `WholeValue` wraps at invisible break points (U+200B) and strips them from `text()`, Copy and the accessible name. **Trap:** the label combo now has a fixed horizontal policy, because the room calculation depends on its width not changing. A copy made by drag-and-drop from the read view (not Ctrl+C, not the menu) would still carry the U+200B characters. **UNVERIFIED on the real window:** checked offscreen at 300, 340 and 420 px with the test fonts, not in the owner's DPI or font.
 
 **2026-12-06 - work order 1w items 8-10 ("Yes, start 8-10").** Branch `feat/contact-sync-fingerprint-probe-alerts`. Built: `RemoteContact.fingerprint` and `contact_links.fingerprint` (schema **47**) - a moved version with an unchanged fingerprint is not merged; Diagnose (`app/accounts/probe.py`, the Contacts tab button, `leasha accounts diagnose`; result in `contacts:probe:<id>`); drift notices (`app/accounts/drift.py`, state `contacts:drift:<id>`). **Traps:** Diagnose writes to a live account - it takes the sync claim, but a sync in another process (the app while the CLI runs) could pull the probe contact in before it is deleted; the long-uid test uses `CardDavProvider` private methods. Drift toasts share the 24-hour-failure switch. **UNVERIFIED:** the probe has never run against a real Google, Outlook, CardDAV or iCloud account; whether a fingerprint holds steady on each real server (an iCloud picture link that changes per request would only make it fall back to comparing content).
 

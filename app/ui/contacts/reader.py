@@ -18,11 +18,12 @@ drawn by `round_photo`, the same circle as the editor's.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Optional
 
 from PySide6.QtCore import QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import QApplication, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.contacts.card import KINDS, Card, display_name
 from app.ui.contacts.logic import KIND_INFO, initials, label_icon
@@ -68,8 +69,55 @@ def round_photo(photo: Any, name: str, side: int, colours: Optional[dict[str, st
     return canvas
 
 
+ZWSP = "\u200b"
+_LONG_RUN = re.compile(r"\S{17,}")
+_AFTER = re.compile(r"([@./\\_?&=#:+,-])")
+_CHUNK = re.compile(r"([^" + ZWSP + r"]{16})(?=[^" + ZWSP + r"])")
+
+
+def breakable(text: str) -> str:
+    """`text` with an invisible break point after each @ . / - and the like in any long word, and every 16
+    characters of a run with none - so an email address or a web address wraps instead of being cut off."""
+    def soften(m: re.Match) -> str:
+        return _CHUNK.sub(r"\1" + ZWSP, _AFTER.sub(r"\1" + ZWSP, m.group(0)))
+    return _LONG_RUN.sub(soften, text or "")
+
+
+class WholeValue(QLabel):
+    """A detail that always shows whole (owner, 2026-12-06): it wraps at any break point, never cut off, and
+    gives back - to `text()`, to Copy, to a screen reader - exactly what it holds, without the break points."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__()
+        self.setText(text)
+
+    def setText(self, text: str) -> None:                              # noqa: N802
+        self._raw = text or ""
+        super().setText(breakable(self._raw))
+        self.setAccessibleName(self._raw)
+
+    def text(self) -> str:
+        return self._raw
+
+    def keyPressEvent(self, event) -> None:                            # noqa: N802
+        super().keyPressEvent(event)
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self._clean_clipboard()
+
+    def contextMenuEvent(self, event) -> None:                         # noqa: N802
+        super().contextMenuEvent(event)                                 # the menu has run; Copy may have been it
+        self._clean_clipboard()
+
+    @staticmethod
+    def _clean_clipboard() -> None:
+        board = QApplication.clipboard()
+        words = board.text()
+        if ZWSP in words:
+            board.setText(words.replace(ZWSP, ""))
+
+
 def _selectable(text: str, *, dim: bool = False) -> QLabel:
-    label = QLabel(text)
+    label = WholeValue(text)
     label.setWordWrap(True)
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
                                   | Qt.TextInteractionFlag.TextSelectableByKeyboard)

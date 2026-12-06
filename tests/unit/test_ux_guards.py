@@ -214,8 +214,6 @@ OFF_SCALE_OK: dict[str, str] = {
         "the code block's 1 px border; the contents sit just inside it",
     "contacts/parts.py: row.setContentsMargins(SPACE_XS, 1, 1, 1)":
         "the contact token's 1 px border; the remove button sits just inside it",
-    "contacts/fields.py: grid.setContentsMargins(46, 0, 0, 0)":
-        "lines the address parts up under the field's text, past the grip and the icon",
     "widgets/timeline_strip.py: self._layout.setSpacing(1)":
         "a 1 px hairline between the timeline's bars, so neighbours read as two",
 }

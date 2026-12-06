@@ -16,8 +16,8 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, Signal
 from PySide6.QtGui import QDrag
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QToolButton,
-                             QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy,
+                             QToolButton, QVBoxLayout, QWidget)
 
 from app.contacts.card import Field
 from app.ui.contacts.logic import KIND_INFO, LABELS, label_icon
@@ -31,6 +31,11 @@ __all__ = ["FieldRow", "FieldList", "Grip", "ADDRESS_PARTS"]
 ADDRESS_PARTS = (("street", "Street"), ("city", "Town or city"), ("region", "County or state"),
                  ("postcode", "Postcode"), ("country", "Country"))
 MIME = "application/x-leasha-field-row"
+UNDER_INDENT = 46        # a line under the label starts here: clear of the grip and the kind's icon
+VALUE_FLOOR = 160        # never offer a value less room than this on the label's line
+ADDRESS_FLOOR = 90       # nor an address box less than this, two to a line
+BOX_FRAME = 28           # a line edit's frame and padding, on top of its text
+HOP_MARGIN = 8           # the slack before a value moves back up beside its label
 
 
 class Grip(QToolButton):
@@ -96,6 +101,8 @@ class FieldRow(QWidget):
         self.label.addItems(list(LABELS[kind]))
         self.label.setMinimumWidth(96)
         self.label.setMaximumWidth(130)
+        # Its own width, whatever the value does: the value's room is worked out from it (`_top_room`).
+        self.label.setSizePolicy(QSizePolicy.Policy.Fixed, self.label.sizePolicy().verticalPolicy())
         self.label.setAccessibleName(f"Label of this {one}")
         self.label.setToolTip("Work, home, mobile - or type your own word")
         self.label.setCurrentText(field.label if field and field.label else "")
@@ -103,9 +110,10 @@ class FieldRow(QWidget):
             self.label.setCurrentText(LABELS[kind][0])
         self.label.currentTextChanged.connect(self._edited)
         self.label.currentTextChanged.connect(lambda _t: self._paint_glyph())
-        # A word, not just an icon: "Default" filled in when it is this one, "Set default" when it is not.
+        # An icon alone, filled solid when this is the default (owner, 2026-12-06: the words took the room the
+        # number needed). "Default" / "Set default" stay its text and its tooltip says which, for a screen reader.
         self.main = tool_button("badge-check", f"Main {one}", f"Make this the default {one}", checkable=True)
-        self.main.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.main.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.main.setProperty("defaultMarker", True)
         self.main.setChecked(self._primary)
         self._paint_default()
@@ -119,46 +127,118 @@ class FieldRow(QWidget):
         self.value.setAccessibleName(f"{heading} value")
         self.value.setToolTip(f"The {one}")
         self.value.textChanged.connect(self._edited)
+        self.value.textChanged.connect(lambda _t: self._place())
+        # The value always shows whole (owner, 2026-12-06): beside its label while it fits, and on a line of its
+        # own under the label when it does not - a number or an address cut to its last four characters is no use.
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(SPACE_XS)
         row.addWidget(self.grip)
         row.addWidget(self.glyph)
         row.addWidget(self.label)
-        if kind == "address":
-            # An address is a block, not a line: the label and the buttons on one line, and under it
-            # street across the width, then town and postcode, then county and country - each box the
-            # width it needs instead of five boxes squeezed into whatever the label left over.
-            row.addStretch(1)
-        else:
-            row.addWidget(self.value, 1)
+        self._slot = QHBoxLayout()                       # the value's place on the top line, when it fits
+        self._slot.setContentsMargins(0, 0, 0, 0)
+        row.addLayout(self._slot, 1)
+        row.addStretch(0)                                # holds the buttons right while the slot is empty
         row.addWidget(self.main)
         row.addWidget(self.remove)
+        self._top = row
+        self._under = QHBoxLayout()                      # ... and under the label, when it does not
+        self._under.setContentsMargins(UNDER_INDENT, 0, 0, 0)
+        self._wide: Optional[bool] = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(SPACE_XS)
         outer.addLayout(row)
+        outer.addLayout(self._under)
+        self._grid: Optional[QGridLayout] = None
+        self._two_columns: Optional[bool] = None
         if kind == "address":
+            # An address is a block, not a line: the label and the buttons on one line, and under it
+            # street across the width, then town and postcode, then county and country - two to a line while
+            # each box still shows what it holds, one to a line when the panel is narrower than that.
             grid = QGridLayout()
-            grid.setContentsMargins(46, 0, 0, 0)         # under the label, clear of the grip and the icon
+            grid.setContentsMargins(UNDER_INDENT, 0, 0, 0)   # under the label, clear of the grip and the icon
             grid.setHorizontalSpacing(SPACE_XS)
             grid.setVerticalSpacing(SPACE_XS)
-            where = {"street": (0, 0, 1, 2), "city": (1, 0, 1, 1), "postcode": (1, 1, 1, 1),
-                     "region": (2, 0, 1, 1), "country": (2, 1, 1, 1)}
             for key, words in ADDRESS_PARTS:
                 edit = CountryBox() if key == "country" else QLineEdit()
                 edit.setPlaceholderText(words)
                 edit.setAccessibleName(f"Address {words.lower()}")
                 edit.setToolTip(words)
                 edit.textChanged.connect(self._part_edited)
+                edit.textChanged.connect(lambda _t: self._place())
                 self.parts[key] = edit
-                grid.addWidget(edit, *where[key])
-            grid.setColumnStretch(0, 1)
-            grid.setColumnStretch(1, 1)
+            self._grid = grid
             outer.addLayout(grid)
+            self.value.hide()
         if field is not None:
             self._load(field)
         self._paint_glyph()
+        self._place()
+
+    # ----------------------------------------------------------------- layout
+    def _top_room(self) -> int:
+        """The width the value would have on the top line: the row's width less everything else on it."""
+        spacing = self._top.spacing()
+        used = sum(w.sizeHint().width() + spacing
+                   for w in (self.grip, self.glyph, self.label, self.main, self.remove) if not w.isHidden())
+        return self.width() - used - spacing
+
+    @staticmethod
+    def _needs(edit: QWidget, floor: int = VALUE_FLOOR) -> int:
+        """The width a box needs to show all it holds (or its hint, when empty), with room for its frame."""
+        text = edit.text() if hasattr(edit, "text") else ""
+        words = text or (edit.placeholderText() if hasattr(edit, "placeholderText") else "")
+        return max(floor, edit.fontMetrics().horizontalAdvance(words) + BOX_FRAME)
+
+    def _place(self) -> None:
+        """Put the value beside the label when it fits there whole, under it when it does not; and lay an
+        address two boxes to a line, or one, by the same test. Runs on every resize and every edit."""
+        if self.width() <= 0:
+            return
+        if self.kind == "address":
+            room = (self.width() - UNDER_INDENT - SPACE_XS) // 2
+            two = all(max(self._needs(self.parts[k], ADDRESS_FLOOR), self.parts[k].minimumSizeHint().width()) <= room
+                      for k in ("city", "postcode", "region", "country"))
+            if two != self._two_columns:
+                self._two_columns = two
+                grid = self._grid
+                for edit in self.parts.values():
+                    grid.removeWidget(edit)
+                if two:
+                    where = {"street": (0, 0, 1, 2), "city": (1, 0, 1, 1), "postcode": (1, 1, 1, 1),
+                             "region": (2, 0, 1, 1), "country": (2, 1, 1, 1)}
+                else:
+                    where = {key: (i, 0, 1, 2) for i, (key, _w) in enumerate(ADDRESS_PARTS)}
+                for key, edit in self.parts.items():
+                    grid.addWidget(edit, *where[key])
+                grid.setColumnStretch(0, 1)
+                grid.setColumnStretch(1, 1 if two else 0)
+            return
+        need, room = self._needs(self.value), self._top_room()
+        # A few pixels either way before it moves, so a box exactly on the line does not hop with each key.
+        wide = need <= room - (0 if self._wide else HOP_MARGIN)
+        if not wide:                                     # under the label; the whole width if even that is short
+            indent = UNDER_INDENT if need <= self.width() - UNDER_INDENT else 0
+            if self._under.contentsMargins().left() != indent:
+                self._under.setContentsMargins(indent, 0, 0, 0)
+        if wide != self._wide:
+            self._wide = wide
+            (self._under if wide else self._slot).removeWidget(self.value)
+            (self._slot if wide else self._under).addWidget(self.value, 1)
+            self.value.show()
+
+    def value_is_beside_label(self) -> bool:
+        """True when the value sits on the label's line (tests read it)."""
+        return bool(self._wide)
+
+    def address_columns(self) -> int:
+        return 2 if self._two_columns else 1
+
+    def resizeEvent(self, event) -> None:                              # noqa: N802
+        super().resizeEvent(event)
+        self._place()
 
     def parent_list(self) -> Optional["FieldList"]:
         w = self.parentWidget()

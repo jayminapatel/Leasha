@@ -132,6 +132,7 @@ def test_deleting_everything_counts_the_table_rather_than_trust_a_zero(tmp_path,
         assert store._approx_rows == 4
 
 
+@pytest.mark.slow
 def test_the_image_store_shares_it(tmp_path):
     with ImageVectorStore(tmp_path / "v", dim=DIM) as store:
         _fill(store)

@@ -236,6 +236,7 @@ def test_a_search_that_answers_after_its_page_is_gone_says_nothing(qtbot):
     assert not errors, errors
 
 
+@pytest.mark.slow
 def test_an_empty_list_gets_its_skeleton_not_the_busy_line(qtbot):
     widget = SearchView(FakeEngine())
     qtbot.addWidget(widget)

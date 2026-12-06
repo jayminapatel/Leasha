@@ -268,6 +268,7 @@ def test_holding_the_deferred_pages_after_they_ran_rebuilds_nothing(window):
     assert built.mail_view is mail_view
 
 
+@pytest.mark.slow
 def test_every_tab_can_be_selected(window):
     r"""The Files tab crashed once and was never reproducible offscreen.
 
