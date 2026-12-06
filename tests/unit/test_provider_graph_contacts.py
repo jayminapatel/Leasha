@@ -37,6 +37,8 @@ class FakeTransport:
         self.calls.append({"method": method, "url": url, "path": u.path, "query": parse_qs(u.query),
                            "headers": dict(headers or {}), "body": json.loads(body) if body else None})
         q = self.routes.get((method, url)) or self.routes.get((method, f"{u.scheme}://{u.netloc}{u.path}"))
+        if not q and method == "GET" and u.path.endswith("/photo"):
+            return HttpResponse(404, {}, b"")                  # a contact with no picture, unless a test says
         if not q:
             raise AssertionError(f"unexpected request {method} {url}")
         return q.pop(0) if len(q) > 1 else q[0]
@@ -88,7 +90,7 @@ def empty_folder(tr, key, tokname):
 
 def test_it_satisfies_the_contract(gc):
     assert isinstance(gc, ContactProvider)
-    assert gc.caps.photo is False and gc.caps.favourite is False
+    assert gc.caps.photo is True and gc.caps.favourite is False      # pictures since 2026-12-06, as JPEG
     assert gc.caps.date_labels == frozenset({"birthday"})
 
 
@@ -220,12 +222,13 @@ def test_create_writes_only_what_graph_holds(tr, gc):
                     Field("date", "2000-01-02", "birthday"), Field("date", "2001-02-03", "anniversary"),
                     Field("related", "Sam", "spouse"), Field("related", "Mum", "mother"),
                     Field("address", "1 St, Leeds", "work", data={"street": "1 St", "city": "Leeds"})],
-                groups=["Red"], favourite=True, photo=Photo("image/jpeg", b"abc"))
+                groups=["Red"], favourite=True, photo=Photo("image/png", b"not an image"))   # never sent
     assert gc.create(card) == ("id-new", "ck-new")
     body = tr.to("POST", "/me/contacts")[0]["body"]
     dumped = json.dumps(body)
     assert "@zed" not in dumped and "Rex" not in dumped and "mother" not in dumped and "2001-02-03" not in dumped
     assert "photo" not in body and "favourite" not in body
+    assert not [c for c in tr.calls if "/photo" in c["path"]]            # a picture that is not one is not sent
     assert body["title"] == "Mr" and body["givenName"] == "Zed"
     assert [e["address"] for e in body["emailAddresses"]] == ["e0@x.com", "e1@x.com", "e2@x.com"]
     assert body["mobilePhone"] == "+441" and body["homePhones"] == ["+442"] and body["businessPhones"] == ["+443"]

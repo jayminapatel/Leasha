@@ -31,7 +31,7 @@ _log = logger.bind(component="contacts.backup")
 #: The tables that make up the contact book and what ties it to the accounts.
 TABLES = ("accounts", "account_sync_state", "sync_runs", "contacts", "contact_fields", "contact_photos",
           "contact_links", "contact_groups", "contact_group_members", "contact_tags", "contact_tag_members",
-          "contact_smart_groups", "contact_journal", "contact_sources", "contact_rejected",
+          "contact_smart_groups", "contact_journal", "contact_journal_photos", "contact_sources", "contact_rejected",
           "contact_pile_links", "contact_conflicts")
 
 _NAME = re.compile(r"^contacts-(\d{8}-\d{6})-([a-z0-9-]+)\.(vcf|db)$")

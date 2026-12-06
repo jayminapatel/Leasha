@@ -69,11 +69,17 @@ _log = logger.bind(component="accounts.http")
 #: not here: the person types the server in, and `AllowedHosts.allow_server`
 #: registers exactly that host at runtime. Apple's numbered hosts are matched by
 #: the suffix and pattern rules below, not listed.
+#:
+#: The image hosts (owner, 2026-12-06: "allow both"): Google and iCloud serve a contact's picture from a host of its
+#: own, so a photo added on the phone could never reach Leasha. They are asked for contact pictures and nothing
+#: else - Google's without a sign-in (the link is the permission), iCloud's with the account's own.
 PROVIDER_HOSTS: dict[str, tuple[str, ...]] = {
     "google": ("accounts.google.com", "oauth2.googleapis.com", "people.googleapis.com",
-               "gmail.googleapis.com", "www.googleapis.com"),
+               "gmail.googleapis.com", "www.googleapis.com",
+               "lh3.googleusercontent.com", "lh4.googleusercontent.com", "lh5.googleusercontent.com",
+               "lh6.googleusercontent.com"),
     "microsoft": ("login.microsoftonline.com", "graph.microsoft.com"),
-    "apple": ("contacts.icloud.com", "imap.mail.me.com"),
+    "apple": ("contacts.icloud.com", "imap.mail.me.com", "gateway.icloud.com"),
 }
 
 #: Fixed hosts per internet enrichment source (order 1k section 7f, 7h). Kept apart

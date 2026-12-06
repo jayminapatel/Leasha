@@ -128,9 +128,12 @@ def test_the_hosts_the_account_worker_may_reach_are_pinned():
     """Add a host here only with the owner's say-so: it is the privacy statement in code."""
     assert accounts_http.PROVIDER_HOSTS == {
         "google": ("accounts.google.com", "oauth2.googleapis.com", "people.googleapis.com",
-                   "gmail.googleapis.com", "www.googleapis.com"),
+                   "gmail.googleapis.com", "www.googleapis.com",
+                   # contact pictures (owner, 2026-12-06: "allow both")
+                   "lh3.googleusercontent.com", "lh4.googleusercontent.com", "lh5.googleusercontent.com",
+                   "lh6.googleusercontent.com"),
         "microsoft": ("login.microsoftonline.com", "graph.microsoft.com"),
-        "apple": ("contacts.icloud.com", "imap.mail.me.com"),
+        "apple": ("contacts.icloud.com", "imap.mail.me.com", "gateway.icloud.com"),
     }
     enrich = getattr(accounts_http, "ENRICHMENT_HOSTS", None)
     if enrich is not None:                              # section 7: only these, and only when switched on

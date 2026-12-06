@@ -160,6 +160,8 @@ class Fake:
         path = url.split("?")[0]
         self.calls.append({"method": method, "url": url, "body": json.loads(body) if body else None})
         q = self.routes.get((method, path))
+        if not q and method == "GET" and path.endswith("/photo"):
+            return HttpResponse(404, {}, b"")                  # a contact with no picture, unless a test says
         if not q:
             raise AssertionError(f"unexpected {method} {url}")
         return q.pop(0) if len(q) > 1 else q[0]

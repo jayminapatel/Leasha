@@ -50,9 +50,12 @@ def test_the_pinned_provider_hosts():
     """If this changes, a human decided the app may talk to a new host."""
     assert PROVIDER_HOSTS == {
         "google": ("accounts.google.com", "oauth2.googleapis.com", "people.googleapis.com",
-                   "gmail.googleapis.com", "www.googleapis.com"),
+                   "gmail.googleapis.com", "www.googleapis.com",
+                   # contact pictures (owner, 2026-12-06: "allow both")
+                   "lh3.googleusercontent.com", "lh4.googleusercontent.com", "lh5.googleusercontent.com",
+                   "lh6.googleusercontent.com"),
         "microsoft": ("login.microsoftonline.com", "graph.microsoft.com"),
-        "apple": ("contacts.icloud.com", "imap.mail.me.com"),
+        "apple": ("contacts.icloud.com", "imap.mail.me.com", "gateway.icloud.com"),
     }
 
 

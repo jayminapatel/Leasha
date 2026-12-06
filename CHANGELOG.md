@@ -1,6 +1,6 @@
 # Changelog
 
-**Doc version:** 4.153 · **Updated:** 2026-10-26 · **Applies to:** app v1.1.0
+**Doc version:** 4.155 · **Updated:** 2026-12-06 · **Applies to:** app v1.1.0
 
 All notable changes to this project are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
@@ -16,6 +16,36 @@ versioning follows the scheme in `docs/VERSIONING.md`.
 > than sitting beside it. Heading text is untouched.
 
 ## [Unreleased]
+
+### Contact sync settles: no catch-up storms, no rewrite loops, faster writes, a journal that stops growing (2026-12-06)
+
+Work order 1w (`docs/WORKORDER-contact-sync-that-settles.md`), from evidence measured on the owner's 2026-12-05 backup.
+
+- **The schedule's catch-up no longer storms.** About 8,500 runs were started as "schedule (catch-up)" between 24 Oct and 1 Nov, each ending failed or held and due again at the next tick. The catch-up now runs once per opened window and never inside the minimum gap or the backoff; while the changes-held guard holds, no contacts sync starts on a schedule until Allow. A run whose deletes the brake held keeps its schedule (only its deletes wait).
+- **Version first, then content.** A contact the account reports at the version Leasha stored is not compared again, and after every write Leasha keeps the version the account's own read-back gives - what the next pull says.
+- **A contact that will not settle stops being written.** Pushed to one account in 3 runs in a row with no change anywhere else is held back, named in the sync log and the Sync window as "<name> at <account>: <what still differs>", until it is edited (in Leasha or at another account) or `leasha contacts settle-again --yes`.
+- **CardDAV batches go over 4 connections** (the `carddav_connections` setting, 1-8), back to one on a 429 or 503. Measured on a simulated server at 0.05 s a request: 40 deletes 2.02 s on 1 connection, 0.51 s on 4.
+- **The duplicate scan before a multi-account sync** reads the book without picture bytes, one query per table, and is kept while nothing changed.
+- **The contact journal stops growing for ever.** A journal entry names its picture by sha; the bytes are kept once (`contact_journal_photos`, schema 46, existing entries converted). Once a day entries older than the Bin's 30 days go, except those an Undo still listed needs, and the sync log keeps 90 days or each account's last 500 runs.
+
+`tests/unit/test_catch_up_storm.py`, `test_sync_settles.py`, `test_carddav_parallel.py`, `test_contact_loader_and_journal.py`, `test_sync_says_what_it_is_doing.py`. The Graph connector's tests now expect pictures.
+
+### Contact sync stops rewriting the same contacts, and pictures travel to every account (2026-12-06)
+
+The owner: "my program does not synch contacts reliably ... the pictures are not going in contact book". Measured on the owner's book before anything changed:
+
+- **The same 62 contacts were written to the Leasha CardDAV book on every sync** (about 600 KB a run, "125 changed" each time). Two causes. A merge base read back from its snapshot dropped its picture (`Card.from_json`), so every pictured contact looked changed at the account; and a label that came back in another letter case ("LinkedIn" -> "linkedin", vCard lower-cases every TYPE) read as an edit. The base now keeps the picture's identity, and a label is compared in any letter case (the hub keeps its own spelling).
+- **vCard 3.0 wrote an unlabelled IM as `X-IM`** and read it back as a custom value. A labelled IM other than the five old services now travels as `IMPP;X-SERVICE-TYPE`, as Apple writes it.
+- **"Jaymin Jio" was refused by GMail Main on every sync** ("it keeps changing", nine runs in a row): deleted in Leasha, edited at Google since. Rule 3c still deletes nothing that changed meanwhile, but the run now settles it: the account's edit wins and the contact comes back into Leasha; deleting it again goes through.
+- **iCloud held all 188 of Leasha's pictures and Leasha read none of them**: iCloud answers a picture as a link (`gateway.icloud.com`), which was never followed. It is now read, from Apple's own domain, with the account's sign-in.
+- **Google and Outlook carried no pictures at all.** Google: read (`photos`; the 159 contacts with their own picture there) and written (`updateContactPhoto`, `deleteContactPhoto`). Outlook: read, and written as JPEG where Microsoft allows it (work and school accounts; its documentation says not on personal Outlook.com accounts); Graph cannot remove a contact's picture. Leasha's pictures that never reached an account are sent once.
+- **An account that re-encodes a picture never bounces it back.** Google and Outlook keep a picture re-encoded; the base records which hub picture was sent, and a picture is named by the account's own link or media etag, so neither side reads the other's copy as an edit. An account that does not keep a picture is not sent it again until it changes.
+- **An account's picture replaces one enrichment put there** the first time they meet (61 of Google's pictures sat on contacts whose picture in Leasha was a company logo). A picture typed or imported in Leasha is not replaced.
+- **An account that comes to agree with Leasha is not churn.** A contact whose account copy now matches Leasha's moves its base quietly; it is not counted as changed nor towards the changes-held guard.
+- **The accounts held different numbers of contacts** (the owner: "the contacts count are not same"; 642 in Outlook, iCloud and the Leasha book against 1,642 in Leasha). Copying every contact to every account waited while any group of certain duplicates was unmerged, and 36 groups were. Now only the 152 contacts in those groups wait to be merged; everyone else is copied, and the sync log says how many wait.
+- **The Sync window says what it is doing.** A "What it is doing" log under the rows, and a sentence on each row: waiting its turn, reading (how many so far, how many new or changed), looking for duplicates, writing (how many to add, update and remove, then who, as it goes), checking, and how it finished. A line every 25 contacts while writing, not every one.
+
+Two new allowed hosts, on the owner's word ("allow both"): `lh3`-`lh6.googleusercontent.com` and `gateway.icloud.com`, for contact pictures only. `tests/unit/test_contact_sync_photos.py`; the Google connector's tests; the delete test in `test_contact_sync_engine.py` now pins the settled outcome.
 
 ### Indexing no longer pauses for its own work, and the Status page says what it counts (2026-10-26)
 

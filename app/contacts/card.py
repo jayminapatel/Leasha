@@ -34,7 +34,7 @@ from app.contacts import phone as phones
 __all__ = [
     "SCALARS", "KINDS", "Photo", "Field", "Card", "Capabilities", "ALL_CAPS",
     "Conflict", "MergeResult", "units", "project", "merge", "display_name",
-    "field_key", "cards_equal", "empty_card",
+    "field_key", "cards_equal", "empty_card", "as_sent",
 ]
 
 #: The single-valued parts of a person.
@@ -50,12 +50,26 @@ _ADDRESS_PARTS = ("street", "city", "region", "postcode", "country")
 
 @dataclass(frozen=True)
 class Photo:
+    """A picture. `sha` is always the hash of the bytes (what the hub stores and the Duplicates screen compares).
+
+    `ident` is what a sync compares (2026-12-06). Google, Outlook and iCloud re-encode a picture they are sent, so
+    the bytes read back never hash to the bytes sent; their connectors set `tag` to the account's own name for that
+    picture version (its URL or media etag), and `ident` is that tag. A merge base read from a snapshot holds the
+    `ident` alone (`data` empty) and, in `sent`, the `sha` of the hub's picture that was written to make it - so a
+    picture that only changed by the account's re-encoding is never read as an edit on either side."""
+
     mime: str
     data: bytes
+    tag: str = ""
+    sent: str = ""
 
     @property
     def sha(self) -> str:
-        return hashlib.sha256(self.data).hexdigest()[:16]
+        return hashlib.sha256(self.data).hexdigest()[:16] if self.data else self.tag
+
+    @property
+    def ident(self) -> str:
+        return self.tag or self.sha
 
 
 @dataclass
@@ -96,6 +110,9 @@ class Card:
     groups: list[str] = field(default_factory=list)
     favourite: bool = False
     photo: Optional[Photo] = None
+    #: In a merge base only: the hash of a hub picture sent to the account that the account did not keep (Outlook
+    #: on a personal account). It is not sent again until the hub's picture changes (2026-12-06).
+    photo_unkept: str = ""
 
     def get(self, name: str) -> str:
         return self.scalars.get(name, "") or ""
@@ -106,7 +123,8 @@ class Card:
     def copy(self) -> "Card":
         return Card(scalars=dict(self.scalars),
                     fields=[Field(f.kind, f.value, f.label, dict(f.data), f.primary) for f in self.fields],
-                    groups=list(self.groups), favourite=self.favourite, photo=self.photo)
+                    groups=list(self.groups), favourite=self.favourite, photo=self.photo,
+                    photo_unkept=self.photo_unkept)
 
     def to_json(self) -> dict[str, Any]:
         """The snapshot form: no photo bytes, only the photo's short hash."""
@@ -115,7 +133,9 @@ class Card:
             "fields": [f.to_json() for f in self.fields],
             "groups": list(self.groups),
             "favourite": self.favourite,
-            "photo": self.photo.sha if self.photo else "",
+            "photo": self.photo.ident if self.photo else "",
+            **({"photo_sent": self.photo.sent} if self.photo and self.photo.sent else {}),
+            **({"photo_unkept": self.photo_unkept} if self.photo_unkept else {}),
         }
 
     @classmethod
@@ -123,7 +143,12 @@ class Card:
         return cls(scalars={k: str(v) for k, v in (raw.get("scalars") or {}).items()},
                    fields=[Field.from_json(f) for f in raw.get("fields") or []],
                    groups=list(raw.get("groups") or []),
-                   favourite=bool(raw.get("favourite", False)), photo=None)
+                   favourite=bool(raw.get("favourite", False)),
+                   # The snapshot keeps the picture's identity, not its bytes (2026-12-06: it was dropped here, so
+                   # every merge base read "no photo" and every pictured contact looked changed on every pull).
+                   photo=(Photo("", b"", tag=str(raw["photo"]), sent=str(raw.get("photo_sent") or ""))
+                          if raw.get("photo") else None),
+                   photo_unkept=str(raw.get("photo_unkept") or ""))
 
     def dumps(self) -> str:
         return json.dumps(self.to_json(), sort_keys=True, separators=(",", ":"))
@@ -256,7 +281,9 @@ def _attr(f: Field, primary: bool = True) -> tuple:
         # An address with parts is compared by its parts; the one-line text is
         # only how it is shown, and providers rebuild it differently.
         value = ", ".join(f.data[p] for p in _ADDRESS_PARTS if f.data.get(p))
-    return (f.label, value, tuple(sorted(f.data.items())), f.primary if primary else None)
+    # A label is compared in any letter case (2026-12-06): vCard reads every TYPE in lower case, so "LinkedIn"
+    # came back from a CardDAV book as "linkedin", read as an edit there, and was written back on every sync.
+    return (" ".join(f.label.split()).casefold(), value, tuple(sorted(f.data.items())), f.primary if primary else None)
 
 
 def units(card: Card, caps: Capabilities = ALL_CAPS, region: str = phones.DEFAULT_REGION) -> dict[str, Any]:
@@ -274,7 +301,7 @@ def units(card: Card, caps: Capabilities = ALL_CAPS, region: str = phones.DEFAUL
     if caps.favourite and card.favourite:
         out["favourite"] = True
     if caps.photo and card.photo is not None:
-        out["photo"] = card.photo.sha
+        out["photo"] = card.photo.ident
     return out
 
 
@@ -288,6 +315,20 @@ def project(card: Card, caps: Capabilities, region: str = phones.DEFAULT_REGION)
         out.fields.append(Field(f.kind, f.value, f.label, dict(f.data), f.primary))
     if caps.groups:
         out.groups = list(dict.fromkeys(g for g in card.groups if g.strip()))
+    return out
+
+
+def as_sent(local: Card, base: Optional[Card]) -> Card:
+    """`local` with its picture named as the account names it, when that picture is the one last written there.
+
+    The base's picture carries, in `sent`, the hash of the hub picture whose write produced it. A hub picture with
+    that hash is the account's picture, re-encoded: it takes the base's identity, so the merge and the push see no
+    change. Its bytes are the hub's own, untouched."""
+    if (base is None or base.photo is None or local.photo is None or not base.photo.sent
+            or local.photo.sha != base.photo.sent or local.photo.ident == base.photo.ident):
+        return local
+    out = local.copy()
+    out.photo = replace(local.photo, tag=base.photo.ident)
     return out
 
 
@@ -431,12 +472,13 @@ def _rebuild(local: Card, remote: Card, chosen: dict[str, Any], caps: Capabiliti
     if caps.photo:
         want = chosen.get("photo")
         if want:
-            if local.photo is not None and local.photo.sha == want:
+            # Only a picture with bytes is ever put on the card: a base's identity-only marker never is.
+            if local.photo is not None and local.photo.data and local.photo.ident == want:
                 out.photo = local.photo
-            elif remote.photo is not None and remote.photo.sha == want:
+            elif remote.photo is not None and remote.photo.data and remote.photo.ident == want:
                 out.photo = remote.photo
             else:
-                out.photo = local.photo or remote.photo
+                out.photo = next((p for p in (local.photo, remote.photo) if p is not None and p.data), None)
     else:
         out.photo = local.photo
     return out
@@ -444,6 +486,9 @@ def _rebuild(local: Card, remote: Card, chosen: dict[str, Any], caps: Capabiliti
 
 def _with_attr(f: Field, attr: tuple) -> Field:
     label, value, data, primary = attr
+    # The label as the field spells it, when only the letter case differs (`_attr` compares it case-folded).
+    if " ".join(f.label.split()).casefold() == label:
+        label = f.label
     # None: the account does not keep the flag, so the field keeps its own (the hub's comes first).
     return Field(f.kind, value, label, dict(data), f.primary if primary is None else bool(primary))
 

@@ -916,7 +916,9 @@
     <Compile Include="tests\unit\test_cache_key.py" />
     <Compile Include="tests\unit\test_cad.py" />
     <Compile Include="tests\unit\test_candidate_overrides.py" />
+    <Compile Include="tests\unit\test_carddav_parallel.py" />
     <Compile Include="tests\unit\test_carddav_server_names.py" />
+    <Compile Include="tests\unit\test_catch_up_storm.py" />
     <Compile Include="tests\unit\test_category_icons.py" />
     <Compile Include="tests\unit\test_cell_locators.py" />
     <Compile Include="tests\unit\test_chat_absence.py" />
@@ -992,10 +994,12 @@
     <Compile Include="tests\unit\test_connection_per_thread.py" />
     <Compile Include="tests\unit\test_consumer_never_waits.py" />
     <Compile Include="tests\unit\test_contact_import_match.py" />
+    <Compile Include="tests\unit\test_contact_loader_and_journal.py" />
     <Compile Include="tests\unit\test_contact_master.py" />
     <Compile Include="tests\unit\test_contact_merge_undo.py" />
     <Compile Include="tests\unit\test_contact_slash.py" />
     <Compile Include="tests\unit\test_contact_sync_engine.py" />
+    <Compile Include="tests\unit\test_contact_sync_photos.py" />
     <Compile Include="tests\unit\test_contact_sync_progress.py" />
     <Compile Include="tests\unit\test_contact_sync_trust.py" />
     <Compile Include="tests\unit\test_contacts_backup_verify.py" />
@@ -1511,6 +1515,8 @@
     <Compile Include="tests\unit\test_sync_contract.py" />
     <Compile Include="tests\unit\test_sync_contract_dialog.py" />
     <Compile Include="tests\unit\test_sync_dialog.py" />
+    <Compile Include="tests\unit\test_sync_says_what_it_is_doing.py" />
+    <Compile Include="tests\unit\test_sync_settles.py" />
     <Compile Include="tests\unit\test_sync_status_ui.py" />
     <Compile Include="tests\unit\test_sync_transport_and_batches.py" />
     <Compile Include="tests\unit\test_tab_scale_bounds.py" />
@@ -1865,6 +1871,7 @@
     <Content Include="docs\WORKORDER-code-and-mail-world-class.md" />
     <Content Include="docs\WORKORDER-contact-enrichment-that-finds.md" />
     <Content Include="docs\WORKORDER-contact-sync-fast-and-trusted.md" />
+    <Content Include="docs\WORKORDER-contact-sync-that-settles.md" />
     <Content Include="docs\WORKORDER-dates-live-log-and-interrupted-runs.md" />
     <Content Include="docs\WORKORDER-everything-tunable-has-a-ui.md" />
     <Content Include="docs\WORKORDER-file-types-and-ocr.md" />

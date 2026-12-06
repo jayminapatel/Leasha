@@ -79,7 +79,7 @@ def pages(gp, token=None):
 
 def test_it_satisfies_the_contract(gp):
     assert isinstance(gp, ContactProvider)
-    assert gp.caps.photo is False and gp.caps.favourite and gp.caps.groups
+    assert gp.caps.photo is True and gp.caps.favourite and gp.caps.groups      # pictures since 2026-12-06
 
 
 def test_full_pull_reads_a_person_into_a_card(tr, gp):
@@ -104,6 +104,7 @@ def test_full_pull_reads_a_person_into_a_card(tr, gp):
                    {"contactGroupMembership": {"contactGroupResourceName": "contactGroups/starred"}},
                    {"contactGroupMembership": {"contactGroupResourceName": "contactGroups/g1"}}])
     tr.add("GET", "/v1/people/me/connections", {"connections": [p], "nextSyncToken": "S1"})
+    image(tr, "/photo", PNG)
     [page] = pages(gp)
     assert page.done and json.loads(page.next_token) == {"v": 1, "s": "S1"}
     [rc] = page.changes
@@ -124,12 +125,66 @@ def test_full_pull_reads_a_person_into_a_card(tr, gp):
     assert by[("im", "jabber")].value == "ann@jabber"
     assert by[("custom", "Pet")].value == "Rex"
     assert c.groups == ["Book club"] and c.favourite is True
-    assert c.photo is None                        # a photo URL is never followed
+    # The contact's own picture is fetched from its link, named by the link, and no sign-in goes there.
+    assert c.photo is not None and c.photo.data == PNG and c.photo.mime == "image/png"
+    assert c.photo.tag == "g:https://lh3.example/photo"
+    assert "Authorization" not in tr.to("GET", "/photo")[0]["headers"]
     call = tr.to("GET", "/v1/people/me/connections")[0]
     assert call["headers"]["Authorization"] == "Bearer tok-1"
     assert call["query"]["requestSyncToken"] == ["true"]
-    assert "photos" not in call["query"]["personFields"][0]
+    assert "photos" in call["query"]["personFields"][0]
     assert "syncToken" not in call["query"]
+
+
+PNG = b"\x89PNG\r\n\x1a\nrest-of-a-png"
+
+
+def image(tr, path: str, data: bytes, status: int = 200) -> None:
+    tr.routes.setdefault(("GET", path), []).append(HttpResponse(status, {"content-type": "image/jpeg"}, data))
+
+
+def test_a_placeholder_and_a_profile_picture_are_not_the_contacts_picture(tr, gp):
+    p = person(1, photos=[{"url": "https://lh3.example/default", "default": True},
+                          {"url": "https://lh3.example/profile", "metadata": {"source": {"type": "PROFILE"}}}])
+    tr.add("GET", "/v1/people/me/connections", {"connections": [p], "nextSyncToken": "S1"})
+    [page] = pages(gp)
+    assert page.changes[0].card.photo is None and not tr.to("GET", "/default") and not tr.to("GET", "/profile")
+
+
+def test_a_picture_that_cannot_be_fetched_stops_the_read_and_never_reads_as_removed(tr, gp):
+    from app.core.errors import AppErrorException
+    p = person(1, photos=[{"url": "https://lh3.example/broken", "metadata": {"source": {"type": "CONTACT"}}}])
+    tr.add("GET", "/v1/people/me/connections", {"connections": [p], "nextSyncToken": "S1"})
+    image(tr, "/broken", b"", status=500)
+    with pytest.raises(AppErrorException):
+        pages(gp)
+
+
+def test_a_picture_google_already_holds_is_not_sent_again(tr, gp):
+    from app.contacts.card import Photo
+    held = person(3, etag="e2", photos=[{"url": "https://lh3.example/p3", "metadata": {"source": {"type": "CONTACT"}}}])
+    tr.add("PATCH", "/v1/people/c3:updateContact", held)
+    image(tr, "/p3", PNG)
+    card = Card(scalars={"given": "Ann"}, photo=Photo("image/png", b"hub-bytes", tag="g:https://lh3.example/p3"))
+    assert gp.update("people/c3", "e1", card) == "e2"
+    assert not tr.to("PATCH", "/v1/people/c3:updateContactPhoto")
+
+
+def test_a_picture_removed_in_leasha_is_removed_at_google(tr, gp):
+    held = person(3, etag="e2", photos=[{"url": "https://lh3.example/p3", "metadata": {"source": {"type": "CONTACT"}}}])
+    tr.add("PATCH", "/v1/people/c3:updateContact", held)
+    tr.add("DELETE", "/v1/people/c3:deleteContactPhoto", {"person": person(3, etag="e3")})
+    image(tr, "/p3", PNG)
+    assert gp.update("people/c3", "e1", Card(scalars={"given": "Ann"})) == "e3"
+
+
+def test_a_new_contact_whose_picture_google_refuses_still_counts_as_created(tr, gp):
+    """Otherwise the next sync would create it again: a duplicate."""
+    from app.contacts.card import Photo
+    tr.add("POST", "/v1/people:createContact", person(8, etag="e-new"))
+    tr.add("PATCH", "/v1/people/c8:updateContactPhoto", {"error": {"message": "bad image"}}, status=400)
+    card = Card(scalars={"given": "Zed"}, photo=Photo("image/png", b"not really"))
+    assert gp.create(card) == ("people/c8", "e-new")
 
 
 def test_paging_resumes_from_the_page_token(tr, gp):
@@ -178,7 +233,7 @@ def test_a_token_nobody_can_read_is_token_expired(gp):
 
 
 def test_create_sends_only_what_google_holds_and_creates_a_missing_group(tr, gp):
-    """D10: a social profile and a photo are not sent, and nothing complains."""
+    """D10: a social profile is not sent, and nothing complains. The picture follows the contact (2026-12-06)."""
     tr.add("POST", "/v1/contactGroups", {"resourceName": "contactGroups/new1", "name": "contactGroups/new1"},
            status=200)
     tr.add("POST", "/v1/people:createContact", person(7, etag="e-new"))
@@ -189,8 +244,12 @@ def test_create_sends_only_what_google_holds_and_creates_a_missing_group(tr, gp)
                 groups=["Book club", "Chess"], favourite=True)
     from app.contacts.card import Photo
     card.photo = Photo("image/jpeg", b"\xff\xd8abc")
+    tr.add("PATCH", "/v1/people/c7:updateContactPhoto", {"person": person(7, etag="e-pic")})
     rid, ver = gp.create(card)
-    assert (rid, ver) == ("people/c7", "e-new")
+    assert (rid, ver) == ("people/c7", "e-pic")                      # the etag after the picture
+    import base64
+    assert tr.to("PATCH", "/v1/people/c7:updateContactPhoto")[0]["body"]["photoBytes"] == \
+        base64.b64encode(b"\xff\xd8abc").decode()
     assert tr.to("POST", "/v1/contactGroups")[0]["body"] == {"contactGroup": {"name": "Chess"}}
     body = tr.to("POST", "/v1/people:createContact")[0]["body"]
     assert "photos" not in body and "socialProfiles" not in body

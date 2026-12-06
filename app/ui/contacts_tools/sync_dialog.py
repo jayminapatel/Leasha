@@ -24,7 +24,7 @@ import time
 from typing import Any, Optional
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QHeaderView, QLabel, QTreeWidget, QTreeWidgetItem, QWidget
+from PySide6.QtWidgets import QHeaderView, QLabel, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QWidget
 
 from app.ui.accounts import parts
 from app.ui.contacts_tools._common import ToolDialog, btn, named
@@ -37,6 +37,12 @@ from app.ui.widgets.row_ring import install_row_ring
 __all__ = ["SyncDialog", "open_sync_window"]
 
 _FAILURES_SHOWN = 200
+#: Lines kept in "What it is doing" (the oldest go first).
+_STEPS_KEPT = 2000
+#: While writing, a line every this many contacts (and whenever it moves from adding to updating to removing).
+_WRITE_EVERY = 25
+#: While reading, a line every this many contacts.
+_READ_EVERY = 500
 
 
 class SyncDialog(ToolDialog):
@@ -61,6 +67,17 @@ class SyncDialog(ToolDialog):
         self.activity_summary = QLabel("")
         self.activity_summary.setWordWrap(True)
         self.activity_summary.setAccessibleName("Summary of every account")
+        # 2026-12-06, the owner: "in the sync window should show details what it is doing as it is not clear what
+        # is going on need more info on progress and what it is doing". Every step of every account, in order.
+        self.steps_title = QLabel("What it is doing")
+        self.steps = QPlainTextEdit()
+        self.steps.setReadOnly(True)
+        self.steps.setMaximumBlockCount(_STEPS_KEPT)
+        self.steps.setPlaceholderText("Each step of a sync appears here as it happens: waiting, reading, looking "
+                                      "for duplicates, writing, checking, and how each account finished.")
+        named(self.steps, "What it is doing",
+              "Every step of the sync, account by account, with the time it happened")
+        self._said: dict[int, tuple] = {}
         self.problems = QTreeWidget()
         install_row_ring(self.problems)
         self.problems.setHeaderLabels(["Account", "Contact", "Why the account refused it"])
@@ -86,6 +103,8 @@ class SyncDialog(ToolDialog):
         self.body.addWidget(self.summary)
         self.body.addWidget(self.activity, 3)
         self.body.addWidget(self.activity_summary)
+        self.body.addWidget(self.steps_title)
+        self.body.addWidget(self.steps, 2)
         self.body.addWidget(self.problem_title)
         self.body.addWidget(self.problems, 1)
 
@@ -258,6 +277,7 @@ class SyncDialog(ToolDialog):
         phase = str(e.get("phase", ""))
         live = self._live.setdefault(aid, {"started": time.time()})
         live.update(e)
+        self._say_step(e)
         for entry in e.get("failures", []) or []:
             self._problem(str(e.get("account", "")), str(entry[0]), str(entry[1]),
                           entry[2] if len(entry) > 2 else None, aid)
@@ -284,6 +304,13 @@ class SyncDialog(ToolDialog):
         self._show_buttons()
         self.say(getattr(error, "message", None) or str(error))
         self._ask_activity()
+
+    def _say_step(self, e: dict) -> None:
+        """One line in "What it is doing" for each new step: every change of step, a line every few contacts while
+        reading or writing (not one per contact), and how each account finished."""
+        line = step_line(e, self._said)
+        if line:
+            self.steps.appendPlainText(f"{time.strftime('%H:%M:%S')}  {line}")
 
     # -- drawing ------------------------------------------------------------------------------------
 
@@ -352,3 +379,25 @@ def open_sync_window(parent: Any, ctx: Any, *, start: bool = True) -> Any:
     if start and not window._running:
         window.start_sync()
     return window
+
+
+def step_line(e: dict, said: dict) -> str:
+    """The line "What it is doing" adds for progress event `e`, or "" when it would only repeat the last one.
+    `said` remembers, per account, what was last said (phase, verb, count, sentence)."""
+    step = str(e.get("step") or "").strip()
+    if not step:
+        return ""
+    aid = int(e.get("account_id") or 0)
+    phase, done = str(e.get("phase") or ""), int(e.get("done") or 0)
+    verb = step.split(" ", 1)[0]
+    last = said.get(aid)
+    if last is not None and last[0] == phase:
+        if last[3] == step:
+            return ""
+        if phase == "writing" and e.get("current") and last[1] == verb and done - last[2] < _WRITE_EVERY:
+            return ""
+        if phase == "reading" and done and done - last[2] < _READ_EVERY:
+            return ""
+    said[aid] = (phase, verb, done, step)
+    who = str(e.get("account") or "").strip()
+    return f"{who}: {step}" if who else step

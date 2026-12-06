@@ -10,7 +10,9 @@ code that writes those tables, so the journal cannot be bypassed:
 * **Every change is a journal entry** holding whole-contact snapshots before and
   after (`contact_journal`), so any change - an edit, a merge, a clean-up, a
   whole sync - is undone by putting a snapshot back, and the accounts follow at
-  the next push (`undo_*` returns the accounts to push to).
+  the next push (`undo_*` returns the accounts to push to). A snapshot names its
+  picture by sha; the bytes are kept once in `contact_journal_photos`, and
+  `prune_history` keeps the journal, the sync log and those pictures from growing.
 * **`rev` counts edits.** A link remembers the `rev` it last agreed at
   (`hub_rev`); a link whose `hub_rev` differs from the contact's `rev` may need
   a push. `edited_at` is the *person's* edit time - a sync never moves it past
@@ -37,12 +39,18 @@ from app.contacts import phone as phones
 from app.contacts.card import (SCALARS, Card, Field, Photo, display_name, field_key, units)
 
 __all__ = [
-    "BIN_DAYS", "ContactHub", "ContactRow", "ContactFilter", "LinkRow", "JournalRow",
+    "BIN_DAYS", "SYNC_RUN_DAYS", "SYNC_RUNS_PER_ACCOUNT",
+    "ContactHub", "ContactRow", "ContactFilter", "LinkRow", "JournalRow",
     "ContactHit", "Smart", "UndoResult",
 ]
 
 #: How long a deleted contact stays in the bin (D7.2).
 BIN_DAYS = 30
+
+#: The sync log keeps a run while it is younger than this many days, or while it is one of its
+#: account's newest `SYNC_RUNS_PER_ACCOUNT` - whichever keeps more (contact-sync-that-settles 6b).
+SYNC_RUN_DAYS = 90
+SYNC_RUNS_PER_ACCOUNT = 500
 
 LINK_STATES = ("synced", "pending_create", "pending_remove", "deleted_remote")
 
@@ -162,6 +170,21 @@ def _sort_key(card: Card) -> str:
     return (key or display_name(card)).casefold()
 
 
+#: The `contact_photos` columns a card is built from: with the bytes, or without them (`length(data)`
+#: reads the size from the record header, not the blob).
+_PHOTO_COLS = {True: "mime, data", False: "mime, sha, length(data) AS n"}
+
+
+def _photo_of(row: Any, photos: bool) -> Photo:
+    """A card's picture from a `contact_photos` row read with `_PHOTO_COLS[photos]`.
+
+    Without the bytes the picture carries its stored sha as `tag`, so `sha` and `ident` are the
+    same as with them. A row stored with no bytes at all is given back as it always was."""
+    if photos:
+        return Photo(row["mime"], bytes(row["data"]))
+    return Photo(row["mime"], b"", tag=str(row["sha"]) if row["n"] else "")
+
+
 class ContactHub:
     """Reads and writes the contact tables of an open `SqliteStore`."""
 
@@ -180,7 +203,9 @@ class ContactHub:
         sql = "SELECT COUNT(*) FROM contacts" + ("" if include_bin else " WHERE deleted_at IS NULL")
         return int(self.conn.execute(sql).fetchone()[0])
 
-    def get_card(self, cid: int, conn: Any = None) -> Optional[Card]:
+    def get_card(self, cid: int, conn: Any = None, *, photos: bool = True) -> Optional[Card]:
+        """The contact as a card. `photos=False` leaves the picture's bytes in the database: see
+        `_photo_of` for what the card then holds."""
         conn = conn or self.conn
         row = conn.execute(f"SELECT {', '.join(SCALARS)}, favourite FROM contacts WHERE id = ?",
                            (cid,)).fetchone()
@@ -194,9 +219,10 @@ class ContactHub:
         card.groups = [g["name"] for g in conn.execute(
             "SELECT g.name FROM contact_group_members m JOIN contact_groups g ON g.id = m.group_id "
             "WHERE m.contact_id = ? ORDER BY g.name", (cid,))]
-        ph = conn.execute("SELECT mime, data FROM contact_photos WHERE contact_id = ?", (cid,)).fetchone()
+        ph = conn.execute(f"SELECT {_PHOTO_COLS[photos]} FROM contact_photos WHERE contact_id = ?",
+                          (cid,)).fetchone()
         if ph is not None:
-            card.photo = Photo(ph["mime"], bytes(ph["data"]))
+            card.photo = _photo_of(ph, photos)
         return card
 
     def get_row(self, cid: int) -> Optional[ContactRow]:
@@ -252,11 +278,47 @@ class ContactHub:
                               "FROM contacts WHERE id = ?", (cid,)).fetchone()
         return dict(r) if r else None
 
-    def all_cards(self, *, include_bin: bool = False) -> list[tuple[int, Card]]:
-        """Every contact as a card (for the duplicate scan and exports)."""
-        ids = [r[0] for r in self.conn.execute(
-            "SELECT id FROM contacts" + ("" if include_bin else " WHERE deleted_at IS NULL") + " ORDER BY sort_key")]
-        return [(i, c) for i in ids if (c := self.get_card(i)) is not None]
+    def all_cards(self, *, include_bin: bool = False, photos: bool = True) -> list[tuple[int, Card]]:
+        """Every contact as a card (for the duplicate scan and exports), in `sort_key` order.
+
+        Set-based (work order contact-sync-that-settles 4a): one query per table for the whole book,
+        assembled here, instead of four queries a contact - 2.6 s of a 3.0 s duplicate scan on the
+        owner's backup. The cards are exactly what `get_card` gives, contact by contact.
+
+        `photos=False` leaves every picture's bytes in the database (the duplicate scan never reads
+        them): a card with a picture then holds `Photo(mime, b"", tag=<its sha>)`, so `photo is not
+        None`, `.sha` and `.ident` are what they would be with the bytes. Such a card is for reading;
+        writing it back keeps the stored picture (`_store_card`)."""
+        conn = self.conn
+        live = "" if include_bin else " WHERE deleted_at IS NULL"
+        # the id list exactly as before, so ties in sort_key fall in the same order
+        ids = [r[0] for r in conn.execute("SELECT id FROM contacts" + live + " ORDER BY sort_key")]
+        if not ids:
+            return []
+        among = "" if include_bin else " WHERE contact_id IN (SELECT id FROM contacts WHERE deleted_at IS NULL)"
+        cards: dict[int, Card] = {}
+        for row in conn.execute(f"SELECT id, {', '.join(SCALARS)}, favourite FROM contacts" + live):
+            cards[int(row["id"])] = Card(scalars={k: row[k] for k in SCALARS if row[k]},
+                                         favourite=bool(row["favourite"]))
+        for fr in conn.execute("SELECT contact_id, kind, label, value, data, is_main FROM contact_fields"
+                               + among + " ORDER BY contact_id, position, id"):
+            card = cards.get(int(fr["contact_id"]))
+            if card is not None:
+                card.fields.append(Field(fr["kind"], fr["value"], fr["label"],
+                                         json.loads(fr["data"] or "{}"), bool(fr["is_main"])))
+        for g in conn.execute(
+                "SELECT m.contact_id, g.name FROM contact_group_members m "
+                "JOIN contact_groups g ON g.id = m.group_id"
+                + ("" if include_bin else " WHERE m.contact_id IN (SELECT id FROM contacts WHERE deleted_at IS NULL)")
+                + " ORDER BY m.contact_id, g.name"):
+            card = cards.get(int(g["contact_id"]))
+            if card is not None:
+                card.groups.append(g["name"])
+        for ph in conn.execute(f"SELECT contact_id, {_PHOTO_COLS[photos]} FROM contact_photos" + among):
+            card = cards.get(int(ph["contact_id"]))
+            if card is not None:
+                card.photo = _photo_of(ph, photos)
+        return [(i, cards[i]) for i in ids if i in cards]
 
     # ----------------------------------------------------------------- writes
     def _write(self):
@@ -275,15 +337,31 @@ class ContactHub:
         return int(cur.lastrowid)
 
     def snapshot(self, cid: int, conn: Any = None, *, with_links: bool = False) -> Optional[dict]:
+        """The whole contact, as the journal keeps it.
+
+        The picture is named by its sha (`{"mime", "sha"}`), never carried as bytes (work order
+        contact-sync-that-settles 6a: base64 in both halves of every entry was 10.4 MB on the owner's
+        backup). Given a `conn` - always the caller's open write - the bytes are put once into
+        `contact_journal_photos` under that sha, copied inside SQLite, so Undo can put them back
+        after the contact's own picture has changed."""
+        own = conn is None
         conn = conn or self.conn
-        card = self.get_card(cid, conn)
+        card = self.get_card(cid, conn, photos=False)
         if card is None:
             return None
         meta = conn.execute("SELECT deleted_at, edited_at FROM contacts WHERE id = ?", (cid,)).fetchone()
+        photo = None
+        if card.photo is not None:
+            sha = conn.execute("SELECT sha FROM contact_photos WHERE contact_id = ?", (cid,)).fetchone()[0]
+            photo = {"mime": card.photo.mime, "sha": sha}
+            if not own:
+                conn.execute(
+                    "INSERT INTO contact_journal_photos (sha, mime, data) "
+                    "SELECT p.sha, p.mime, p.data FROM contact_photos p WHERE p.contact_id = ? "
+                    "AND NOT EXISTS (SELECT 1 FROM contact_journal_photos j WHERE j.sha = p.sha)", (cid,))
         snap: dict[str, Any] = {
             "card": card.to_json(),
-            "photo": ({"mime": card.photo.mime, "b64": base64.b64encode(card.photo.data).decode("ascii")}
-                      if card.photo else None),
+            "photo": photo,
             "tags": [r[0] for r in conn.execute(
                 "SELECT t.name FROM contact_tag_members m JOIN contact_tags t ON t.id = m.tag_id "
                 "WHERE m.contact_id = ?", (cid,))],
@@ -327,8 +405,7 @@ class ContactHub:
             if before is None:
                 return False
             if only_if_changed and before["card"] == card.to_json() and \
-                    (before["photo"] or {}).get("b64") == (base64.b64encode(card.photo.data).decode("ascii")
-                                                           if card.photo else None):
+                    (before["photo"] or {}).get("sha") == (card.photo.sha if card.photo else None):
                 return False
             self._store_card(conn, cid, card)
             now = self._now()
@@ -439,6 +516,10 @@ class ContactHub:
                          (cid, gid))
         if card.photo is None:
             conn.execute("DELETE FROM contact_photos WHERE contact_id = ?", (cid,))
+        elif not card.photo.data and card.photo.tag and conn.execute(
+                "SELECT 1 FROM contact_photos WHERE contact_id = ? AND sha = ?",
+                (cid, card.photo.tag)).fetchone():
+            pass                    # a card read without its picture's bytes (`photos=False`): the picture stays
         else:
             conn.execute("INSERT INTO contact_photos (contact_id, mime, data, sha) VALUES (?,?,?,?) "
                          "ON CONFLICT(contact_id) DO UPDATE SET mime = excluded.mime, "
@@ -522,18 +603,21 @@ class ContactHub:
                 (cid, account_id, remote_id, version_tag,
                  snapshot.dumps() if snapshot is not None else "{}", hub_rev, state, int(time.time())))
 
-    def mirror_to(self, account_ids: Iterable[int]) -> int:
+    def mirror_to(self, account_ids: Iterable[int], *, skip: Iterable[int] = ()) -> int:
         """Keep every live contact in each of these accounts: a contact with no link to one gets a
         `pending_create` link, written there at the next push. A link in any state counts as a
         link - one the account deleted (`deleted_remote`) or the person removed is not brought
-        back. Returns how many links were added."""
+        back. A contact in `skip` waits (a duplicate not merged yet). Returns how many links were added."""
         added = 0
+        waiting = {int(c) for c in skip}
         with self._write() as conn:
             for aid in {int(a) for a in account_ids}:
                 for r in conn.execute(
                         "SELECT c.id FROM contacts c WHERE c.deleted_at IS NULL AND NOT EXISTS "
                         "(SELECT 1 FROM contact_links l WHERE l.contact_id = c.id AND l.account_id = ?)",
                         (aid,)).fetchall():
+                    if int(r[0]) in waiting:
+                        continue
                     self._ensure_link(conn, int(r[0]), aid, "pending_create")
                     added += 1
         return added
@@ -887,7 +971,7 @@ class ContactHub:
     def _apply_snapshot(self, conn: Any, cid: int, snap: dict, *, links: Optional[list] = None) -> None:
         card = Card.from_json(snap["card"])
         if snap.get("photo"):
-            card.photo = Photo(snap["photo"]["mime"], base64.b64decode(snap["photo"]["b64"]))
+            card.photo = self._snapshot_photo(conn, cid, snap["photo"])
         self._store_card(conn, cid, card)
         conn.execute("UPDATE contacts SET deleted_at = ?, merged_into = NULL WHERE id = ?",
                      (self._now() if snap.get("deleted") else None, cid))
@@ -934,6 +1018,77 @@ class ContactHub:
                 "hub_rev=0, state=excluded.state",
                 (cid, l["account_id"], l["remote_id"], l["version_tag"], l["snapshot"], 0, l["state"],
                  l["last_synced_at"]))
+
+    @staticmethod
+    def _snapshot_photo(conn: Any, cid: int, ph: dict) -> Optional[Photo]:
+        """The picture a journal snapshot names: from `contact_journal_photos` by its sha (6a), or the
+        base64 an entry written before schema 46 carried. A sha found nowhere - its bytes pruned -
+        leaves the contact's current picture as it is rather than taking it away."""
+        if "b64" in ph:
+            return Photo(ph["mime"], base64.b64decode(ph["b64"]))
+        row = conn.execute("SELECT mime, data FROM contact_journal_photos WHERE sha = ?", (ph.get("sha"),)).fetchone()
+        if row is None:
+            row = conn.execute("SELECT mime, data FROM contact_photos WHERE sha = ? ORDER BY contact_id = ? DESC "
+                               "LIMIT 1", (ph.get("sha"), cid)).fetchone()
+        if row is None:
+            row = conn.execute("SELECT mime, data FROM contact_photos WHERE contact_id = ?", (cid,)).fetchone()
+            return Photo(row["mime"], bytes(row["data"])) if row is not None else None
+        return Photo(ph.get("mime") or row["mime"], bytes(row["data"]))
+
+    # ---------------------------------------------------------------- history upkeep
+    def prune_sync_runs(self, now: Optional[float] = None, *, days: int = SYNC_RUN_DAYS,
+                        per_account: int = SYNC_RUNS_PER_ACCOUNT) -> int:
+        """Forget old sync runs (work order contact-sync-that-settles 6b). A run is kept while it is
+        younger than `days` OR among the newest `per_account` runs of its account - whichever keeps
+        more - and a run still marked running is always kept. `now` is epoch seconds (`sync_runs`
+        times are seconds). Returns how many runs went."""
+        now_s = float(now) if now is not None else self._now() / 1000.0
+        cutoff = int(now_s - days * 86_400)
+        with self._write() as conn:
+            cur = conn.execute(
+                "DELETE FROM sync_runs WHERE started_at < ? AND status <> 'running' AND id NOT IN ("
+                " SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY id DESC) AS n"
+                " FROM sync_runs) WHERE n <= ?)", (cutoff, int(per_account)))
+            return int(cur.rowcount or 0)
+
+    def prune_history(self, now: Optional[float] = None, *, days: int = BIN_DAYS) -> dict[str, int]:
+        """Keep the contact history from growing for ever (work order contact-sync-that-settles 6b).
+
+        In this order, each its own write:
+
+        1. `prune_sync_runs(now)` - the sync log's own rule.
+        2. Journal entries older than `days` (the Bin's retention, `BIN_DAYS`) go, except those a
+           still-possible Undo reads:
+           * every entry of a sync run still listed in `sync_runs` (Undo of that run);
+           * standing merges - `merge` / `merged` not undone - of a contact that still exists, and the
+             `unmerge` entries of such a survivor (Unmerge, Undo all merges, `rebuild_merged`);
+           * the newest `delete` of a contact still in the Bin (`restore` reads where it was kept).
+        3. Pictures in `contact_journal_photos` that no remaining entry names go.
+
+        `now` is epoch seconds (default: the hub's clock). Returns `{"sync_runs", "journal",
+        "pictures"}`: how many of each were removed. The file only shrinks at the next VACUUM."""
+        now_s = float(now) if now is not None else self._now() / 1000.0
+        runs = self.prune_sync_runs(now_s)
+        cutoff_ms = int((now_s - days * 86_400) * 1000)
+        with self._write() as conn:
+            journal = conn.execute(
+                "DELETE FROM contact_journal WHERE at < ? "
+                "AND (sync_id IS NULL OR sync_id NOT IN (SELECT id FROM sync_runs)) "
+                "AND NOT (action IN ('merge', 'merged') AND undone_at IS NULL "
+                "         AND contact_id IN (SELECT id FROM contacts)) "
+                "AND NOT (action = 'unmerge' AND contact_id IN ("
+                "         SELECT j.contact_id FROM contact_journal j JOIN contacts c ON c.id = j.contact_id "
+                "         WHERE j.action = 'merge' AND j.undone_at IS NULL)) "
+                "AND id NOT IN (SELECT MAX(j.id) FROM contact_journal j JOIN contacts c ON c.id = j.contact_id "
+                "               WHERE j.action = 'delete' AND c.deleted_at IS NOT NULL GROUP BY j.contact_id)",
+                (cutoff_ms,)).rowcount or 0
+            pictures = conn.execute(
+                "DELETE FROM contact_journal_photos WHERE sha NOT IN ("
+                " SELECT json_extract(before, '$.photo.sha') FROM contact_journal "
+                "  WHERE before IS NOT NULL AND json_extract(before, '$.photo.sha') IS NOT NULL"
+                " UNION SELECT json_extract(after, '$.photo.sha') FROM contact_journal "
+                "  WHERE after IS NOT NULL AND json_extract(after, '$.photo.sha') IS NOT NULL)").rowcount or 0
+        return {"sync_runs": runs, "journal": int(journal), "pictures": int(pictures)}
 
     def note(self, cid: int, actor: str, action: str, *, sync_id: Optional[int] = None,
              detail: Any = None, conn: Any = None) -> None:

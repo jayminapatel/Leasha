@@ -48,13 +48,13 @@ import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
 from app.accounts.http import retry_at_of
 from app.accounts.provider import (ContactProvider, RemoteContact, TokenExpired, VersionConflict, WriteResult)
 from app.accounts.store import Account, AccountSettings, AccountStore
-from app.contacts.card import Card, merge, project, units
+from app.contacts.card import Card, as_sent, merge, project, units
 from app.contacts.hub import ContactHub
 from app.core.errors import AppError, AppErrorException, make_error, to_app_error
 from app.core.logging import logger
@@ -115,6 +115,7 @@ class Plan:
     held_conflicts: int = 0
     failed_out: int = 0           # contacts the account refused one by one (the sync went on without them)
     held_deletes: int = 0         # deletes past the brake, waiting for Allow (1t D2)
+    not_settling: int = 0         # contacts not pushed: written in 3 runs in a row and still not in step (1w 2b)
     held_delete_ids: list[int] = field(default_factory=list)  # the contacts those deletes are of (review CS-3: Undo)
     failures: list[list] = field(default_factory=list)         # [name, why, contact id], the first few
     names: dict[str, list[str]] = field(default_factory=dict)
@@ -135,7 +136,8 @@ class Plan:
             "add_in", "merge_in", "possible_duplicates", "flagged_deleted", "deleted_in", "create_out",
             "update_out", "delete_out", "conflicts", "held_conflicts", "failed_out", "held_deletes")} | {
                 "names": self.names, "failures": self.failures, "timing": self.timing} | (
-                {"held_delete_ids": self.held_delete_ids} if self.held_delete_ids else {})
+                {"held_delete_ids": self.held_delete_ids} if self.held_delete_ids else {}) | (
+                {"not_settling": self.not_settling} if self.not_settling else {})
 
     @property
     def added(self) -> int:
@@ -183,6 +185,7 @@ class _Ctx:
     churn: Counter = field(default_factory=Counter)           # 1t 4c: how linked contacts changed at the account
     churned: int = 0                                          # linked contacts that arrived changed
     saved_at: float = 0.0                                     # when the run's progress was last written
+    pushed: set[int] = field(default_factory=set)             # contacts really updated at the account (1w 2b)
 
 
 class ContactSyncEngine:
@@ -217,12 +220,17 @@ class ContactSyncEngine:
         providers: dict[int, ContactProvider] = {}
         if not dry_run and chosen:
             self._repair_vendor_fields()
+            self._prune_daily()
         churn_hold: Optional[AppError] = None
         if not dry_run:
             if allow_brake:
                 self._set_churn_hold(None)                    # the person looked and pressed Allow
             else:
                 churn_hold = self._churn_hold()               # a hold from an earlier sync stands until Allow
+        for n, acct in enumerate(chosen):
+            if n:
+                self._announce(progress, acct, "waiting", f"Waiting its turn: the accounts are read one at a time "
+                                                          f"({n} ahead of it), then all are written together")
         for acct in chosen:                                  # phase 1: pull, one account after another
             first_pending = (not acct.first_sync_done) and settings.dry_run_first and not approve_first
             dry = first_pending or dry_run
@@ -232,7 +240,8 @@ class ContactSyncEngine:
             ctx = _Ctx(run_id, out.plan, dry, settings.conflict_policy, trigger, cancel,
                        progress=progress, account=acct.name, master=acct.id == settings.master_account_id)
             out.needs_approval = first_pending
-            self._tell(ctx, "reading", 0, 0, acct.id)
+            self._tell(ctx, "reading", 0, 0, acct.id,
+                       step=f"Reading {acct.name}: asking what changed there since the last sync")
             started = time.monotonic()
             try:
                 self.accounts.record_attempt(acct.id, "contacts")
@@ -254,19 +263,32 @@ class ContactSyncEngine:
                 self._fail(acct, out, exc)
             out.plan.timing["pull_s"] = round(time.monotonic() - started, 2)
             self._save(out, force=True)
+            if out.status == "running":
+                self._tell(ctx, "read", 0, 0, acct.id,
+                           step=f"Read in {out.plan.timing['pull_s']:.0f} s: {_found(out.plan)}. "
+                                "Waiting for the other accounts to be read before writing")
         if settings.mirror_contacts and not dry_run and churn_hold is None:
             targets = [a.id for a in chosen if a.writes_contacts and outcomes[a.id].status == "running"
                        and (a.first_sync_done or not settings.dry_run_first or approve_first)]
-            waiting = self._safe_duplicate_groups() if len(targets) > 1 else 0
-            if waiting:
-                # The same person held twice would be written to every account twice. Wait until they
-                # are merged (Contacts > Find duplicates > Merge all safe matches, or
-                # `leasha contacts merge-safe`); nothing is lost by waiting.
-                _log.warning("mirror waits: {} group(s) of safe duplicates are not merged yet", waiting)
-                for out in outcomes.values():
-                    out.plan.note("mirror_waiting", f"{waiting} duplicate groups to merge first")
-            elif len(targets) > 1:
-                self.hub.mirror_to(targets)                   # every contact, in every account that takes them
+            for aid in targets:
+                self._announce(progress, outcomes[aid], "planning",
+                               "Looking for duplicates before copying contacts between the accounts")
+            groups, held_back = self._safe_duplicates() if len(targets) > 1 else (0, set())
+            if len(targets) > 1:
+                # The same person held twice would be written to every account twice, so a contact in a group
+                # of certain duplicates waits until it is merged (Contacts > Find duplicates > Merge all safe
+                # matches, or `leasha contacts merge-safe`). Only those wait (2026-12-06): until then 36 groups
+                # held back the whole book, and 1,000 of the owner's 1,642 contacts never reached Outlook,
+                # iCloud or the Leasha book.
+                added = self.hub.mirror_to(targets, skip=held_back)
+                if added:
+                    _log.info("mirror: {} contact(s) to be written to the accounts that lacked them", added)
+                if groups:
+                    _log.warning("mirror: {} contact(s) in {} group(s) of duplicates wait to be merged",
+                                 len(held_back), groups)
+                    for out in outcomes.values():
+                        out.plan.note("mirror_waiting", f"{groups} duplicate group(s) to merge first: "
+                                                        f"{len(held_back)} contact(s) wait, the rest are copied")
         if churn_hold is not None:
             for acct in chosen:
                 out = outcomes[acct.id]
@@ -299,7 +321,8 @@ class ContactSyncEngine:
                     and not cancel()):
                 ctx = _Ctx(out.run_id, out.plan, False, "", trigger, cancel, progress=progress, account=acct.name)
                 started = time.monotonic()
-                self._tell(ctx, "checking", 0, 0, acct.id)
+                self._tell(ctx, "checking", 0, 0, acct.id,
+                           step=f"Checking that {acct.name} holds what Leasha wrote: reading its list of contacts")
                 self._save(out)                               # the heartbeat, before the account is read
                 out.check = self.check(acct, providers[acct.id])
                 self._save(out)
@@ -322,7 +345,7 @@ class ContactSyncEngine:
                 out.plan.timing["transport"] = meter.snapshot()
             self._finish(acct, out)
             self._tell(_Ctx(out.run_id, out.plan, False, "", "", cancel, progress=progress, account=acct.name),
-                       "done", 0, 0, acct.id, status=out.status)
+                       "done", 0, 0, acct.id, status=out.status, step=_finished(out))
         for p in providers.values():
             try:
                 p.close()
@@ -435,7 +458,8 @@ class ContactSyncEngine:
             if ctx.cancel():
                 return False
             read += len(page.changes)
-            self._tell(ctx, "reading", read, 0, acct.id)
+            self._tell(ctx, "reading", read, 0, acct.id,
+                       step=f"Reading {acct.name}: {read:,} contact(s) read so far - {_found(ctx.plan)}")
             if ctx.dry:
                 for rc in page.changes:
                     self._inbound(acct, provider, rc, ctx)
@@ -585,7 +609,7 @@ class ContactSyncEngine:
             cid = hub.create(rc.card, actor=actor, sync_id=ctx.run_id, edited_at=remote_ms,
                              source=actor, source_ref=rc.remote_id)
             hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version,
-                         snapshot=remote_card, hub_rev=hub.contact_meta(cid)["rev"], state="synced")
+                         snapshot=_taken(remote_card, rc.card), hub_rev=hub.contact_meta(cid)["rev"], state="synced")
             return
         if link.state in ("pending_remove",):
             return
@@ -596,6 +620,13 @@ class ContactSyncEngine:
         if link.state == "deleted_remote":                    # it is back at the account
             link.snapshot = None
         base = link.snapshot
+        if (base is not None and link.state == "synced" and rc.version and link.version_tag
+                and rc.version == link.version_tag):
+            # Version first, then content (1w 2a, 2026-12-06): the account says this record is the one Leasha
+            # last wrote or read. Comparing its content again turned every server quirk (a re-encoded picture, a
+            # label in another case, a vendor field) into a write on every run - 62 to 143 contacts rewritten to
+            # the Leasha book each sync. A record that changed carries a new version, and is compared below.
+            return
         if base is not None:
             was, now = units(base, caps, hub.region), units(remote_card, caps, hub.region)
             if was == now:
@@ -603,10 +634,20 @@ class ContactSyncEngine:
                     hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version,
                                  snapshot=base, hub_rev=link.hub_rev, state="synced")
                 return                                        # the account side did not change
+            # The account now holds what Leasha holds (a picture read for the first time, a value both sides
+            # took): nothing to merge, nothing to count as churn - the base simply moves (2026-12-06).
+            own = hub.get_card(cid)
+            if own is not None and units(as_sent(project(own, caps, hub.region), base), caps, hub.region) == now:
+                if not ctx.dry:
+                    hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version,
+                                 snapshot=_taken(remote_card, as_sent(project(own, caps, hub.region), base)), hub_rev=link.hub_rev, state="synced")
+                return
             ctx.churned += 1
             ctx.churn[_change_shape(was, now)] += 1
         local = hub.get_card(cid)
         assert local is not None
+        local = as_sent(local, base)                          # the account's re-encoding of our own picture
+        local = self._account_picture_first(cid, acct, base, local, remote_card, caps, ctx)
         res = merge(base, local, remote_card, caps, local_time=meta["edited_at"] / 1000.0,
                     remote_time=remote_ms / 1000.0, policy=_policy(ctx.policy), region=hub.region)
         ctx.plan.merge_in += 1
@@ -625,8 +666,33 @@ class ContactSyncEngine:
             hub.update(cid, res.card, actor=actor, action="sync", sync_id=ctx.run_id,
                        edited_at=max(meta["edited_at"], remote_ms))
         rev = hub.contact_meta(cid)["rev"]
-        hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version, snapshot=remote_card,
+        hub.set_link(cid, acct.id, remote_id=rc.remote_id, version_tag=rc.version, snapshot=_taken(remote_card, res.card),
                      hub_rev=-1 if res.push_needed else rev, state="synced")
+
+    def _account_picture_first(self, cid: int, acct: Account, base: Optional[Card], local: Card,
+                               remote: Card, caps: Any, ctx: _Ctx) -> Card:
+        """The first time an account's picture meets Leasha's, and Leasha's was put there by enrichment (a company
+        logo, a Gravatar, a face Leasha picked), the account's wins: a picture someone chose outranks one Leasha
+        guessed (owner, 2026-10-15, option A). 2026-12-06: Google held 159 contact pictures, 61 of them on contacts
+        whose picture in Leasha was a logo. A picture typed or imported in Leasha is not replaced: that is a
+        clash, asked about like any other."""
+        if (not caps.photo or ctx.dry or remote.photo is None or not remote.photo.data or local.photo is None
+                or (base is not None and base.photo is not None) or local.photo.ident == remote.photo.ident):
+            return local
+        from app.contacts.enrich.base import KEPT_PHOTO, photo_rank  # noqa: PLC0415 - only on this path
+        try:
+            rank = photo_rank(self.store, cid, local)
+        except Exception:                                     # noqa: BLE001 - unknown rank: keep Leasha's
+            return local
+        if rank >= KEPT_PHOTO:
+            return local
+        out = local.copy()
+        out.photo = remote.photo
+        meta = self.hub.contact_meta(cid)
+        self.hub.update(cid, out, actor=f"account:{acct.id}", action="sync", sync_id=ctx.run_id,
+                        edited_at=meta["edited_at"] if meta else None)
+        _log.info("{}: {} takes the account's picture over one enrichment put there", acct.name, cid)
+        return out                                            # the picture keeps the account's name for the merge
 
     def _record_conflict(self, cid: int, acct: Account, c: Any, ctx: _Ctx) -> None:
         exists = self.store.conn.execute(
@@ -641,10 +707,32 @@ class ContactSyncEngine:
 
     def _safe_duplicate_groups(self) -> int:
         """How many groups of contacts are certainly one person held more than once."""
+        return self._safe_duplicates()[0]
+
+    def _safe_duplicates(self) -> tuple[int, set[int]]:
+        """The groups of contacts that are certainly one person held more than once: how many, and their ids.
+
+        Kept while the book is as it was (1w 4b): the scan took 3 s of every multi-account sync on the owner's
+        book. The key moves with any edit, add, Bin or purge (every one adds to a contact's `rev`, or changes the
+        count), with a pair marked "not the same person", and with the values marked as shared."""
+        key = self._dupes_key()
+        cached = getattr(self, "_dupes_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1], set(cached[2])
         from app.contacts import dupes  # noqa: PLC0415
-        groups = dupes.scan_duplicates(self.hub.all_cards(), self.hub.rejected_pairs(), self.hub.region,
-                                       self.hub.shared_values())
-        return len(dupes.safe_groups(groups))
+        groups = dupes.safe_groups(dupes.scan_duplicates(self.hub.all_cards(photos=False), self.hub.rejected_pairs(),
+                                                         self.hub.region, self.hub.shared_values()))
+        ids = {int(i) for g in groups for i in g.ids}
+        self._dupes_cache = (key, len(groups), frozenset(ids))
+        return len(groups), ids
+
+    def _dupes_key(self) -> tuple:
+        c = self.store.conn
+        book = tuple(c.execute("SELECT COUNT(*), COALESCE(SUM(rev), 0), COALESCE(MAX(id), 0) "
+                               "FROM contacts").fetchone())
+        rejected = tuple(c.execute("SELECT COUNT(*), COALESCE(SUM(a_id * 1000003 + b_id), 0) "
+                                   "FROM contact_rejected").fetchone())
+        return book, rejected, tuple(sorted(self.hub.shared_values())), self.hub.region
 
     def _same_person(self, card: Card, acct: Account) -> Optional[int]:
         """The one contact in the master that is certainly this person, or None.
@@ -684,6 +772,27 @@ class ContactSyncEngine:
     def _name(self, cid: int) -> str:
         row = self.hub.get_row(cid)
         return row.display_name if row else str(cid)
+
+    # ---------------------------------------------------- history that does not grow for ever (1w 6b)
+    _PRUNE_KEY = "contacts:prune:last"
+
+    def _prune_daily(self) -> Optional[dict]:
+        """At most once a day, before a real sync: the journal entries and sync runs nobody can still use
+        (`ContactHub.prune_history`). The journal was 68 MB of the owner's 97 MB contacts backup. Never stops a
+        sync: a failure is logged and tried again the next day."""
+        now = self._clock()
+        try:
+            last = float(self.store.get_state(self._PRUNE_KEY) or 0)
+            if now - last < 86400:
+                return None
+            self.store.set_state(self._PRUNE_KEY, str(int(now)))
+            gone = self.hub.prune_history(now)
+        except Exception:                                     # noqa: BLE001 - housekeeping never breaks a sync
+            _log.warning("pruning the contact history failed; tried again tomorrow", exc_info=True)
+            return None
+        if any(gone.values()):
+            _log.info("pruned the contact history: {}", gone)
+        return gone
 
     # ---------------------------------------------------- vendor fields (1t 4b)
     _REPAIR_KEY = "contacts:repair:vendor-fields"
@@ -747,14 +856,14 @@ class ContactSyncEngine:
         if not acct.writes_contacts:
             return
         n = Counter()
-        for kind, link, cid in self._dirty(acct, heal=False):
+        for kind, link, cid in self._dirty(acct, heal=False, photos=bool(provider.caps.photo)):
             bucket = {"create": "create_out", "update": "update_out", "delete": "delete_out"}[kind]
             setattr(ctx.plan, bucket, getattr(ctx.plan, bucket) + 1)
             ctx.plan.note(bucket, self._name(cid))
             n[kind] += 1
         ctx.plan.timing["estimate"] = estimate_requests(provider, n["create"], n["update"], n["delete"])
 
-    def _dirty(self, acct: Account, *, heal: bool = True) -> list[tuple[str, Any, int]]:
+    def _dirty(self, acct: Account, *, heal: bool = True, photos: bool = False) -> list[tuple[str, Any, int]]:
         """What would be written to `acct`: (kind, link, contact id).
 
         A link still marked synced to a contact in the Bin is on its way out: binning leaves every account
@@ -762,7 +871,11 @@ class ContactSyncEngine:
         (1t). It is put back to `pending_remove` here, so it is deleted like any other."""
         out: list[tuple[str, Any, int]] = []
         rows = self.store.conn.execute(
-            "SELECT l.id, l.contact_id, l.state, l.hub_rev, l.remote_id, c.rev, c.deleted_at FROM contact_links l "
+            "SELECT l.id, l.contact_id, l.state, l.hub_rev, l.remote_id, c.rev, c.deleted_at, "
+            "(EXISTS (SELECT 1 FROM contact_photos p WHERE p.contact_id = c.id AND p.sha IS NOT "
+            "  json_extract(CASE WHEN json_valid(l.snapshot) THEN l.snapshot END, '$.photo_unkept')) "
+            " AND COALESCE(json_extract(CASE WHEN json_valid(l.snapshot) THEN l.snapshot END, '$.photo'), '') = '') "
+            "AS photo_unsent FROM contact_links l "
             "JOIN contacts c ON c.id = l.contact_id WHERE l.account_id = ? "
             "AND l.state IN ('pending_create','synced','pending_remove')", (acct.id,)).fetchall()
         healed = [r["contact_id"] for r in rows
@@ -784,6 +897,10 @@ class ContactSyncEngine:
                 out.append(("create", link, r["contact_id"]))
             elif r["hub_rev"] != r["rev"]:
                 out.append(("update", link, r["contact_id"]))
+            elif photos and r["photo_unsent"] and r["remote_id"]:
+                # A picture this account keeps and was never sent (2026-12-06: until then Google and Outlook
+                # took no pictures, and none of Leasha's 188 reached them). Once written, the base holds it.
+                out.append(("update", link, r["contact_id"]))
         return out
 
     def _push(self, acct: Account, provider: ContactProvider, ctx: _Ctx, settings: AccountSettings, *,
@@ -797,7 +914,7 @@ class ContactSyncEngine:
 
         **Deletes past the brake are held, and only they** (1t D2): creates and updates are written, the
         deletes wait - named in the plan - until the person presses Allow."""
-        work = self._dirty(acct)
+        work = self._dirty(acct, photos=bool(provider.caps.photo))
         deletes = [w for w in work if w[0] == "delete"]
         if deletes and _too_many(len(deletes), max(1, self.hub.count(include_bin=True)), settings) \
                 and not allow_brake:
@@ -807,9 +924,13 @@ class ContactSyncEngine:
                 ctx.plan.note("held_deletes", self._name(cid))
             work = [w for w in work if w[0] != "delete"]
             _log.warning("{}: {} deletes held by the brake; the rest is written", acct.name, len(deletes))
+        work = self._not_settling(acct, provider, work, ctx)
         creates = [w for w in work if w[0] == "create"]
         updates = [w for w in work if w[0] == "update"]
         deletes = [w for w in work if w[0] == "delete"]
+        self._tell(ctx, "writing", 0, len(work), acct.id,
+                   step=(f"Writing to {acct.name}: {len(creates):,} to add, {len(updates):,} to update, "
+                         f"{len(deletes):,} to remove" if work else f"Nothing to write to {acct.name}: it is in step"))
         p = _Pusher(self, acct, provider, ctx, total=len(work))
         try:
             batched = int(getattr(provider, "batch_size", 0) or 0) > 1
@@ -817,24 +938,138 @@ class ContactSyncEngine:
                 if not items:
                     continue
                 many = getattr(provider, f"{kind}_many", None)
+                p.kind = kind
                 if batched and callable(many):
                     if not p.batched(kind, items, many):
                         return False
                 elif not p.one_by_one(kind, items):
                     return False
-            self._tell(ctx, "writing", len(work), len(work), acct.id)
+            self._count_pushes(acct, ctx)
+            self._tell(ctx, "writing", len(work), len(work), acct.id,
+                       step=f"Wrote {len(work):,} of {len(work):,} to {acct.name}" if work else
+                       f"Nothing to write to {acct.name}: it is in step")
             return True
         finally:
             p.close()
 
+    # -- 1w 2b: a contact that does not settle stops being pushed ------------------------------------------------
+    def _not_settling(self, acct: Account, provider: ContactProvider, work: list, ctx: _Ctx) -> list:
+        """Leave out the updates that would be the contact's fourth push to this account in a row with no edit in
+        Leasha between: something about it this account will not keep (a quirk not yet understood), and writing it
+        again every sync settles nothing (until 2026-12 the same 62 to 143 contacts were rewritten to the Leasha
+        book on every run). The contact is named in the run with its last difference by unit; an edit in Leasha or
+        one pulled from another account, or `settle_again` (`leasha contacts settle-again`), lets it be written
+        again."""
+        conn = self.store.conn
+        rows = conn.execute(
+            "SELECT l.contact_id, l.push_streak, l.not_settling, r.started_at FROM contact_links l "
+            "LEFT JOIN sync_runs r ON r.id = l.push_streak_run WHERE l.account_id = ? AND l.push_streak > 0",
+            (acct.id,)).fetchall()
+        if not rows:
+            return work
+        edited, stuck = [], set()
+        for r in rows:
+            since = r["started_at"]
+            # Any change not made by this account's own pull counts: an edit in Leasha, and an edit that came in
+            # from another account (a held contact must still carry those). `sync_runs.started_at` is in seconds,
+            # `contact_journal.at` in milliseconds.
+            if since is None or conn.execute(
+                    "SELECT 1 FROM contact_journal WHERE contact_id = ? AND at >= ? AND actor != ? LIMIT 1",
+                    (r["contact_id"], int(since) * 1000, f"account:{acct.id}")).fetchone() is not None:
+                edited.append(int(r["contact_id"]))           # changed elsewhere since: the count starts again
+            elif int(r["push_streak"]) >= NOT_SETTLING_AFTER:
+                stuck.add(int(r["contact_id"]))
+        if edited and not ctx.dry:
+            with self.store.write() as c:
+                c.executemany("UPDATE contact_links SET push_streak = 0, push_streak_run = 0, not_settling = '' "
+                              "WHERE contact_id = ? AND account_id = ?", [(cid, acct.id) for cid in edited])
+        if not stuck:
+            return work
+        kept, said = [], []
+        for w in work:
+            if w[0] != "update" or w[2] not in stuck:
+                kept.append(w)
+                continue
+            why = self._still_differs(w[1], w[2], provider)
+            ctx.plan.not_settling += 1
+            ctx.plan.note("not_settling", f"{self._name(w[2])} at {acct.name}: {why}")
+            said.append((json.dumps({"why": why, "at": int(self._clock() * 1000)}), w[2], acct.id))
+        if said and not ctx.dry:
+            with self.store.write() as c:
+                c.executemany("UPDATE contact_links SET not_settling = ? WHERE contact_id = ? AND account_id = ?",
+                              said)
+        if said:
+            _log.warning("{}: {} contact(s) not settling - written {} runs in a row and still different; not "
+                         "written again until edited in Leasha", acct.name, len(said), NOT_SETTLING_AFTER)
+        return kept
+
+    def _still_differs(self, link: Any, cid: int, provider: ContactProvider) -> str:
+        """What still differs between Leasha's card and the account's last copy, by unit, in a few words."""
+        caps, region = provider.caps, self.hub.region
+        own = self.hub.get_card(cid)
+        if own is None or link is None or link.snapshot is None:
+            return "no merge base to compare with"
+        sent = as_sent(project(own, caps, region), link.snapshot)
+        return _change_shape(units(link.snapshot, caps, region), units(sent, caps, region))
+
+    def _count_pushes(self, acct: Account, ctx: _Ctx) -> None:
+        """After a push that ran to the end: each contact really updated at the account counts one more run in a
+        row (once per run); every other contact's count starts again - it is in step, or was not due."""
+        if ctx.dry:
+            return
+        pushed = sorted(ctx.pushed)
+        with self.store.write() as c:
+            c.execute("CREATE TEMP TABLE IF NOT EXISTS _pushed_now (contact_id INTEGER PRIMARY KEY)")
+            c.execute("DELETE FROM _pushed_now")
+            c.executemany("INSERT OR IGNORE INTO _pushed_now VALUES (?)", [(cid,) for cid in pushed])
+            c.execute("UPDATE contact_links SET push_streak = 0, push_streak_run = 0, not_settling = '' "
+                      "WHERE account_id = ? AND push_streak > 0 AND not_settling = '' "
+                      "AND contact_id NOT IN (SELECT contact_id FROM _pushed_now)", (acct.id,))
+            c.execute("UPDATE contact_links SET push_streak = push_streak + 1, push_streak_run = ? "
+                      "WHERE account_id = ? AND push_streak_run != ? "
+                      "AND contact_id IN (SELECT contact_id FROM _pushed_now)", (ctx.run_id, acct.id, ctx.run_id))
+            c.execute("DELETE FROM _pushed_now")
+        ctx.pushed.clear()
+
+    def not_settling(self, account_id: Optional[int] = None) -> list[dict]:
+        """The contacts held back as not settling: contact, account and what still differs."""
+        q = ("SELECT l.contact_id, l.account_id, l.not_settling, c.display_name FROM contact_links l "
+             "JOIN contacts c ON c.id = l.contact_id WHERE l.not_settling != ''")
+        args: tuple = ()
+        if account_id is not None:
+            q, args = q + " AND l.account_id = ?", (int(account_id),)
+        out = []
+        for r in self.store.conn.execute(q, args).fetchall():
+            try:
+                why = (json.loads(r["not_settling"]) or {}).get("why", "")
+            except ValueError:
+                why = ""
+            out.append({"contact_id": int(r["contact_id"]), "account_id": int(r["account_id"]),
+                        "name": r["display_name"] or "", "why": why})
+        return out
+
+    def settle_again(self, account_id: Optional[int] = None, contact_id: Optional[int] = None) -> int:
+        """By hand: let held-back contacts be written again at the next sync. Returns how many."""
+        q, args = "UPDATE contact_links SET push_streak = 0, push_streak_run = 0, not_settling = '' WHERE " \
+                  "(push_streak > 0 OR not_settling != '')", []
+        if account_id is not None:
+            q, args = q + " AND account_id = ?", args + [int(account_id)]
+        if contact_id is not None:
+            q, args = q + " AND contact_id = ?", args + [int(contact_id)]
+        with self.store.write() as c:
+            return c.execute(q, args).rowcount
+
     def _tell(self, ctx: _Ctx, phase: str, done: int, total: int, account_id: int, *, current: str = "",
-              status: str = "") -> None:
-        """Say what is happening to whoever listens (the Sync window). Never raises, never waits."""
+              status: str = "", step: str = "") -> None:
+        """Say what is happening to whoever listens (the Sync window). Never raises, never waits.
+
+        `step` is the sentence for a person (2026-12-06, the owner: "it is not clear what is going on, need more
+        info on progress and what it is doing"): what this account is doing now, in words, every phase."""
         if ctx.progress is None:
             return
         now = time.monotonic()
         last = getattr(ctx, "_told_at", 0.0)
-        if phase == "writing" and 0 < done < total and now - last < 0.25:
+        if phase in ("writing", "reading") and 0 < done < (total or done + 1) and now - last < 0.25:
             return                                            # a window needs a few updates a second, not thousands
         ctx._told_at = now                                    # type: ignore[attr-defined]
         p = ctx.plan
@@ -842,8 +1077,21 @@ class ContactSyncEngine:
             ctx.progress({"account": ctx.account, "account_id": account_id, "phase": phase, "done": done,
                           "total": total, "current": current, "status": status, "failed": p.failed_out,
                           "added": p.add_in + p.create_out, "changed": p.merge_in + p.update_out,
-                          "deleted": p.delete_out + p.deleted_in, "held_deletes": p.held_deletes,
+                          "deleted": p.delete_out + p.deleted_in, "held_deletes": p.held_deletes, "step": step,
                           "failures": list(p.failures[-5:])})
+        except Exception:                                     # noqa: BLE001 - a listener never breaks a sync
+            _log.debug("progress listener failed", exc_info=True)
+
+    @staticmethod
+    def _announce(progress: Optional[Callable[[dict], None]], who: Any, phase: str, step: str) -> None:
+        """A step said for an account outside its own run (waiting its turn, the duplicate scan)."""
+        if progress is None:
+            return
+        try:
+            progress({"account": getattr(who, "name", None) or getattr(who, "account_name", ""),
+                      "account_id": int(getattr(who, "id", None) or getattr(who, "account_id", 0) or 0),
+                      "phase": phase, "done": 0, "total": 0, "current": "", "status": "", "step": step,
+                      "failed": 0, "added": 0, "changed": 0, "deleted": 0, "held_deletes": 0, "failures": []})
         except Exception:                                     # noqa: BLE001 - a listener never breaks a sync
             _log.debug("progress listener failed", exc_info=True)
 
@@ -907,7 +1155,19 @@ class ContactSyncEngine:
                     now = project(fresh.card, provider.caps, self.hub.region)
                     same = held is not None and units(now, provider.caps, self.hub.region) == units(
                         held, provider.caps, self.hub.region)
-                    if not same or attempt == RACE_RETRIES:
+                    if not same:
+                        # Deleted here, edited there since (2026-12-06): rule 3c deletes nothing that changed
+                        # meanwhile, and refusing the delete on every sync forever settled nothing (contact 3245,
+                        # "it keeps changing", nine runs in a row). The account's edit wins: its record comes back
+                        # into Leasha as a contact of its own, and the run names it. Deleting it again is a delete
+                        # of what the account now holds, and goes through.
+                        _log.info("{}: {} was deleted in Leasha but changed at the account since - kept, and "
+                                  "brought back", acct.name, link.contact_id)
+                        self.hub.drop_link(link.contact_id, acct.id)
+                        ctx.plan.note("restored_in", _label(now))
+                        self._inbound(acct, provider, fresh, ctx)
+                        return
+                    if attempt == RACE_RETRIES:
                         raise
                     version = fresh.version
         self.hub.drop_link(link.contact_id, acct.id)
@@ -920,8 +1180,8 @@ class ContactSyncEngine:
         rev = self.hub.contact_meta(cid)["rev"]
         sent = project(card, provider.caps, self.hub.region)
         remote_id, version = provider.create(sent)
-        self._settle(cid, acct, remote_id=remote_id, version_tag=version,
-                     snapshot=self._held_after_write(provider, remote_id, sent), hub_rev=rev)
+        held, version = self._read_back(provider, remote_id, sent, version)
+        self._settle(cid, acct, remote_id=remote_id, version_tag=version, snapshot=held, hub_rev=rev)
         ctx.plan.create_out += 1
 
     def _held_after_write(self, provider: ContactProvider, remote_id: str, sent: Card) -> Card:
@@ -931,13 +1191,19 @@ class ContactSyncEngine:
         page; a primary flag is not stored). Taking `sent` as the base would make the next pull
         read the missing values as *deleted at the account* and take them out of Leasha. The
         read-back keeps the base honest: Leasha keeps the extra, the account never had it."""
+        return self._read_back(provider, remote_id, sent, "")[0]
+
+    def _read_back(self, provider: ContactProvider, remote_id: str, sent: Card, version: str) -> tuple[Card, str]:
+        """The merge base after a write and the version to remember: the read-back's own version when it has one,
+        because that is what the next pull returns (a Google etag depends on the fields asked for; Outlook's
+        changeKey moves again when a picture is put on the record). Otherwise the write's answer."""
         try:
             fresh = provider.get(remote_id)
             if fresh is not None and fresh.card is not None:
-                return project(fresh.card, provider.caps, self.hub.region)
+                return _base(project(fresh.card, provider.caps, self.hub.region), sent), (fresh.version or version)
         except Exception:                                     # noqa: BLE001 - the base falls back to what was sent
             _log.debug("read-back of {} failed; using what was sent", remote_id, exc_info=True)
-        return sent
+        return _base(sent, sent), version
 
     def _remote_update(self, acct: Account, provider: ContactProvider, link: Any, cid: int, ctx: _Ctx) -> None:
         caps = provider.caps
@@ -951,7 +1217,8 @@ class ContactSyncEngine:
                 return
             sent = project(local, caps, hub.region)
             rev = hub.contact_meta(cid)["rev"]
-            if link.snapshot is not None and units(sent, caps, hub.region) == units(link.snapshot, caps, hub.region):
+            if link.snapshot is not None and units(as_sent(sent, link.snapshot), caps, hub.region) == units(
+                    link.snapshot, caps, hub.region):
                 self._settle(cid, acct, remote_id=link.remote_id, version_tag=link.version_tag,
                              snapshot=link.snapshot, hub_rev=rev)
                 return
@@ -966,9 +1233,10 @@ class ContactSyncEngine:
                     return
                 self._inbound(acct, provider, fresh, ctx)
                 continue
-            self._settle(cid, acct, remote_id=link.remote_id, version_tag=version,
-                         snapshot=self._held_after_write(provider, link.remote_id, sent), hub_rev=rev)
+            held, version = self._read_back(provider, link.remote_id, sent, version)
+            self._settle(cid, acct, remote_id=link.remote_id, version_tag=version, snapshot=held, hub_rev=rev)
             ctx.plan.update_out += 1
+            ctx.pushed.add(cid)
             return
 
     def _waiting_for_choice(self, cid: int, acct: Account) -> bool:
@@ -1135,6 +1403,7 @@ class _Pusher:
         self.in_a_row = 0
         self.refused: list[dict] = []
         self.written: set[int] = set()
+        self.kind = "update"
 
     # -- the bookkeeping every write shares
     def _refuse(self, kind: str, cid: int, err: AppError, *, defer: bool = False,
@@ -1174,7 +1443,10 @@ class _Pusher:
     def _step(self, cid: int) -> bool:
         if self.ctx.cancel():
             return False
-        self.e._tell(self.ctx, "writing", self.done, self.total, self.acct.id, current=self.e._name(cid))
+        name = self.e._name(cid)
+        verb = {"create": "Adding", "update": "Updating", "delete": "Removing"}.get(self.kind, "Writing")
+        self.e._tell(self.ctx, "writing", self.done, self.total, self.acct.id, current=name,
+                     step=f"{verb} {name} ({self.done + 1:,} of {self.total:,})")
         return True
 
     def _one(self, kind: str, link: Any, cid: int) -> None:
@@ -1232,7 +1504,8 @@ class _Pusher:
                 if kind == "update":
                     if link is None or not link.remote_id:
                         continue
-                    if link.snapshot is not None and units(sent, caps, region) == units(link.snapshot, caps, region):
+                    if link.snapshot is not None and units(as_sent(sent, link.snapshot), caps, region) == units(
+                            link.snapshot, caps, region):
                         e._settle(cid, self.acct, remote_id=link.remote_id, version_tag=link.version_tag,
                                   snapshot=link.snapshot, hub_rev=meta["rev"])
                         continue
@@ -1247,7 +1520,9 @@ class _Pusher:
                         reason=f"the account answered {len(results)} of {len(jobs)} writes in a batch"))
                 self._apply(kind, jobs, results)
             self.done += len(chunk)
-            e._tell(self.ctx, "writing", self.done, self.total, self.acct.id)
+            verb = {"create": "Added", "update": "Updated", "delete": "Removed"}.get(self.kind, "Wrote")
+            e._tell(self.ctx, "writing", self.done, self.total, self.acct.id,
+                    step=f"{verb} a batch: {self.done:,} of {self.total:,} written")
         return True
 
     def _apply(self, kind: str, jobs: list, results: list[WriteResult]) -> None:
@@ -1264,24 +1539,28 @@ class _Pusher:
                 _log.debug("read-back of a batch failed", exc_info=True)
         # The merge base of each write, worked out before the write lock is taken (a read-back is a request).
         bases: list[Optional[Card]] = []
+        versions: list[str] = []                              # what the next pull will say (1w 2a)
         for (link, _cid, payload, _rev), r in zip(jobs, results):
+            versions.append(r.version or "")
             if not r.ok or kind == "delete":
                 bases.append(None)
                 continue
             sent = payload[2] if kind == "update" else payload
             rid = r.remote_id or (link.remote_id if link is not None else "")
             if r.card is not None:
-                bases.append(project(r.card, caps, region))
+                bases.append(_base(project(r.card, caps, region), sent))
             elif fetched.get(rid) is not None and fetched[rid].card is not None:
-                bases.append(project(fetched[rid].card, caps, region))
+                bases.append(_base(project(fetched[rid].card, caps, region), sent))
+                versions[-1] = fetched[rid].version or versions[-1]
             elif callable(get_many):
-                bases.append(sent)                             # the batch read failed: what was sent
+                bases.append(_base(sent, sent))                # the batch read failed: what was sent
             else:
-                bases.append(e._held_after_write(provider, rid, sent))
+                held, versions[-1] = e._read_back(provider, rid, sent, versions[-1])
+                bases.append(held)
         retry: list[tuple[Any, int]] = []
         give_up: Optional[AppError] = None
         with e.store.batch() as conn:
-            for (link, cid, payload, rev), r, held in zip(jobs, results, bases):
+            for (link, cid, payload, rev), r, held, version in zip(jobs, results, bases, versions):
                 if r.conflict:
                     retry.append((link, cid))
                     continue
@@ -1299,12 +1578,12 @@ class _Pusher:
                     self._wrote(cid)
                     continue
                 rid = r.remote_id or (link.remote_id if link is not None else "")
-                e._settle(cid, self.acct, remote_id=rid, version_tag=r.version or "", snapshot=held, hub_rev=rev,
-                          conn=conn)
+                e._settle(cid, self.acct, remote_id=rid, version_tag=version, snapshot=held, hub_rev=rev, conn=conn)
                 if kind == "create":
                     self.ctx.plan.create_out += 1
                 else:
                     self.ctx.plan.update_out += 1
+                    self.ctx.pushed.add(cid)
                 self._wrote(cid)
             e._save_ctx(self.ctx, conn=conn, force=True)
         if give_up is not None:                               # what the account accepted is committed first
@@ -1316,6 +1595,8 @@ class _Pusher:
 #: Failures that are the account's as a whole: the run ends and says so, instead of listing every contact.
 _ACCOUNT_WIDE = frozenset({"ERR_ACCOUNT_SIGNIN_EXPIRED", "ERR_PROVIDER_LIMIT", "ERR_ACCOUNT_UNREACHABLE",
                            "ERR_ACCOUNT_ADMIN_CONSENT", "ERR_ACCOUNT_NOT_CONFIGURED", "ERR_ACCOUNT_TROUBLE"})
+#: A contact pushed to one account in this many runs in a row, with no edit in Leasha between, is not settling (1w 2b).
+NOT_SETTLING_AFTER = 3
 #: Fifteen contacts refused one after another means the account is not working, not that fifteen records are bad.
 _GIVE_UP_AFTER = 15
 
@@ -1324,6 +1605,55 @@ class _Held(Exception):
     def __init__(self, error: AppError) -> None:
         self.error = error
         super().__init__(error.message)
+
+
+def _base(held: Card, sent: Card) -> Card:
+    """The merge base after a write: what the account holds, its picture marked with the hub picture that was sent
+    (`Photo.sent`), so the account's re-encoded copy of it is never read as an edit (`card.as_sent`)."""
+    if sent.photo is None or not sent.photo.data:
+        return held
+    out = held.copy()
+    if held.photo is None:
+        out.photo_unkept = sent.photo.sha                     # sent, and the account did not keep it
+    else:
+        out.photo = replace(held.photo, sent=sent.photo.sha)
+    return out
+
+
+def _found(plan: Plan) -> str:
+    """What a read found, in words: "12 new, 40 changed, 1 removed there" or "no changes"."""
+    bits = [f"{n:,} {w}" for n, w in ((plan.add_in, "new"), (plan.merge_in, "changed"),
+                                      (plan.deleted_in + plan.flagged_deleted, "removed there"),
+                                      (plan.conflicts, "changed in two places")) if n]
+    return ", ".join(bits) if bits else "no changes"
+
+
+def _finished(out: "SyncOutcome") -> str:
+    """How an account's sync ended, in one sentence for the Sync window's log."""
+    p = out.plan
+    tally = (f"into Leasha {p.add_in:,} new and {p.merge_in:,} changed; to {out.account_name} {p.create_out:,} "
+             f"added, {p.update_out:,} updated, {p.delete_out:,} removed")
+    if p.not_settling:
+        tally += (f"; {p.not_settling:,} not written again - they did not settle after 3 writes in a row "
+                  f"({'; '.join((p.names.get('not_settling') or [])[:3])})")
+    if out.status == "ok":
+        return f"Finished: {tally}"
+    if out.status == "partial":
+        return f"Finished, {p.failed_out:,} contact(s) refused (listed below): {tally}"
+    if out.error is not None:
+        return f"Stopped ({out.status}): {out.error.message}"
+    return f"Ended ({out.status}): {tally}"
+
+
+def _taken(remote: Card, hub_card: Card) -> Card:
+    """The merge base after a read: what the account holds, its picture marked as the hub's own when the hub now
+    holds exactly that picture (it was just taken from the account), so it is never sent back."""
+    if (remote.photo is None or hub_card.photo is None or not hub_card.photo.data
+            or hub_card.photo.ident != remote.photo.ident):
+        return remote
+    out = remote.copy()
+    out.photo = replace(remote.photo, sent=hub_card.photo.sha)
+    return out
 
 
 def _too_many(n: int, book: int, settings: AccountSettings) -> bool:

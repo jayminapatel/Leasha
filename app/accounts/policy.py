@@ -207,18 +207,41 @@ def describe(policy: SyncPolicy, last_sync: Optional[datetime], now: datetime) -
 
 
 def catch_up_due(policy: SyncPolicy, last_sync: Optional[datetime], now: datetime,
-                 window_opened_at: datetime) -> Optional[datetime]:
+                 window_opened_at: datetime, *,
+                 state: Optional[AccountSyncState] = None) -> Optional[datetime]:
     """D16: when the one catch-up sync should run after Leasha opens, or None.
 
     If the last sync is older than the schedule's interval (for `daily`: a
     slot has passed since the last sync), return one minute after the window
     opened. One sync, never one per missed time - the same rule as the index
     schedule. Manual never catches up.
+
+    With the account's `state` (work order "contact sync that settles", 1a) the
+    catch-up is **once per opened window**: any attempt at or after
+    `window_opened_at` - the catch-up itself, a scheduled run or a Sync now -
+    spends it, so a run that ends held or failed is not caught up again at the
+    next tick (about 8,500 runs on the owner's laptop, Oct-Nov 2026, came from
+    exactly that). It also never falls inside `MIN_GAP_S` of the last attempt or
+    inside a failing account's backoff (`next_retry_at`): the catch-up is moved
+    to the later of the three. The state is the one the scheduler keeps
+    already, so "once per window" needs nothing new remembered: the last
+    attempt is saved when a run starts.
     """
     when = due_at(policy, last_sync, now)
     if when is None or when > now:
         return None
-    return window_opened_at + timedelta(seconds=CATCH_UP_DELAY_S)
+    at = window_opened_at + timedelta(seconds=CATCH_UP_DELAY_S)
+    if state is None:
+        return at
+    last_attempt = state.last_attempt
+    if last_attempt is not None and last_attempt >= window_opened_at:
+        return None                                   # this window's catch-up is spent
+    retry = next_retry_at(state, policy.interval_minutes if policy.mode == "interval" else 24 * 60)
+    if retry is not None:
+        at = max(at, retry)
+    if last_attempt is not None and last_attempt <= now:
+        at = max(at, last_attempt + timedelta(seconds=MIN_GAP_S))
+    return at
 
 
 # --------------------------------------------------------------------------

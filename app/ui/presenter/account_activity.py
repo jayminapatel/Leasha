@@ -406,6 +406,7 @@ def _running(snap: Mapping[str, Any], base: Mapping[str, Any], tail: str, search
                         fraction=None, busy=True, **base)
     # contacts
     phase = str(live.get("phase") or "")
+    step = str(live.get("step") or "").rstrip(".")
     done, total = int(live.get("done") or 0), int(live.get("total") or 0)
     if phase == "writing" and total:
         elapsed = max(0.0, float(snap.get("now") or time.time()) - float(live.get("started") or 0)) \
@@ -413,10 +414,25 @@ def _running(snap: Mapping[str, Any], base: Mapping[str, Any], tail: str, search
         eta = eta_words(done, total, elapsed)
         return Activity(state="running",
                         headline=f"Writing {done:,} of {total:,} contacts to the account" + (f" - {eta}" if eta else ""),
-                        detail=(f"On {live['current']}. " if live.get("current") else "") + tail,
-                        fraction=min(1.0, done / total), busy=False, **base)
+                        detail=(f"{step}. " if step else f"On {live['current']}. " if live.get("current") else "")
+                        + tail, fraction=min(1.0, done / total), busy=False, **base)
     if phase == "reading":
         return Activity(state="running", headline=(f"Reading the account - {done:,} contacts so far" if done
                                                    else "Reading the account"),
-                        detail=tail, fraction=None, busy=True, **base)
-    return Activity(state="running", headline="Syncing contacts now", detail=tail, fraction=None, busy=True, **base)
+                        detail=(f"{step}. " if step else "") + tail, fraction=None, busy=True, **base)
+    # 2026-12-06, the owner: "not clear what is going on". Every other step names itself; the engine's sentence
+    # (`step`) says what it is doing.
+    headline = _STEP_HEADLINES.get(phase, "Syncing contacts now")
+    return Activity(state="running", headline=headline, detail=(f"{step}. " if step else "") + tail,
+                    fraction=None, busy=phase not in ("waiting", "read"), **base)
+
+
+#: What a contacts row says while it is in a step other than reading or writing.
+_STEP_HEADLINES = {
+    "waiting": "Waiting its turn",
+    "read": "Read - waiting for the other accounts",
+    "planning": "Looking for duplicates before copying",
+    "writing": "Working out what to write",
+    "checking": "Checking the account",
+    "done": "Finishing",
+}

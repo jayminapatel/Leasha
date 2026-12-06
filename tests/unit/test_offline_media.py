@@ -934,6 +934,7 @@ def test_3a_a_settled_placeholder_is_not_reprocessed_every_run(tmp_path):
     assert stats2.unchanged == 1
 
 
+@pytest.mark.slow
 def test_3b_a_placeholder_that_becomes_hydrated_is_indexed_next_run(tmp_path):
     r"""**3b: "placeholder -> hydrated (user opened it) -> next incremental
     run content-indexes it."** Recomputed fresh every walk, from the stat -

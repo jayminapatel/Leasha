@@ -62,13 +62,25 @@ group card is re-read just before it is edited.
 A pull that finds a group card after the contacts that belong to it re-fetches
 those contacts once at the end, so a first sync of a book with groups reads its
 members up to twice.
+
+**Batches in parallel** (contact sync that settles, 3a). CardDAV has no batch
+write, so `create_many` / `update_many` / `delete_many` write a batch's contacts
+over `connections` requests at once (4 by default, 1 to 8, the
+`carddav_connections` account setting). The first answer that is a 429 or a 503
+- seen as a retry counted on the transport's meter, or as `ERR_PROVIDER_LIMIT`
+- drops the rest of that batch to one connection, and a contact refused that way
+is written once more on it. Results come back in the order the contacts were
+given, and group cards are still written once a batch, after its contacts.
 """
 
 from __future__ import annotations
 
 import re
+import threading
 import uuid
 import xml.etree.ElementTree as ET
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Optional
 from urllib.parse import quote, unquote, urljoin, urlparse
@@ -78,7 +90,7 @@ from app.accounts.provider import (ContactPage, HttpResponse, RemoteContact, Tok
                                    Transport, VersionConflict, WriteResult)
 from app.accounts.providers import _common
 from app.contacts import vcard
-from app.contacts.card import ALL_CAPS, Card
+from app.contacts.card import ALL_CAPS, Card, Photo
 from app.core.errors import AppErrorException, make_error
 
 __all__ = ["CardDavProvider", "AddressBook", "basic_auth_header", "ICLOUD_URL", "CARDDAV_CAPS"]
@@ -217,10 +229,13 @@ class CardDavProvider:
     """One CardDAV address book."""
 
     caps = CARDDAV_CAPS
+    #: The most requests a batch sends at once (the `carddav_connections` setting is clamped to 1..this).
+    MAX_CONNECTIONS = 8
 
     def __init__(self, transport: Transport, auth_header: Callable[[], str], *, server_url: str = "",
                  addressbook_url: str = "", addressbook_name: str = "", account: str = "CardDAV",
-                 vcard_version: str = "3.0", group_mode: str = "auto", page_size: int = 50) -> None:
+                 vcard_version: str = "3.0", group_mode: str = "auto", page_size: int = 50,
+                 connections: int = 1) -> None:
         if not (server_url or addressbook_url):
             raise ValueError("a CardDAV account needs a server URL or an address book URL")
         if vcard_version not in ("3.0", "4.0"):
@@ -236,6 +251,7 @@ class CardDavProvider:
         self._version = vcard_version
         self._group_mode = group_mode
         self._page = max(1, int(page_size))
+        self.connections = max(1, min(self.MAX_CONNECTIONS, int(connections)))
         origin = urlparse(self._book or self._server)
         self._origin_host = (origin.hostname or "").lower()
         self._has_sync: Optional[bool] = None
@@ -510,10 +526,41 @@ class CardDavProvider:
 
     def _card(self, text: str, uid: str) -> Card:
         card = vcard.parse_one(text)
+        if card.photo is None:
+            link = vcard.photo_link(text)
+            if link:
+                card.photo = self._photo(link)
         for g in self._groups_of(uid):
             if g not in card.groups:
                 card.groups.append(g)
         return card
+
+    #: A picture larger than this is not taken (a vCard photo is a thumbnail; iCloud's are a few kilobytes).
+    _PHOTO_MAX = 4 * 1024 * 1024
+
+    def _photo(self, link: str) -> Optional[Photo]:
+        """The picture a PHOTO link names, from the account's own server (2026-12-06).
+
+        iCloud keeps every picture it is sent and answers it as a link, which was never followed: all 188 of the
+        owner's pictures read as "no photo", and one added on the phone never reached Leasha. Only a link on the
+        account's own domain is followed, with the account's sign-in. A link the server says is gone is no
+        picture; any other failure stops this read (a missing picture would read as one deleted there)."""
+        cache = self.__dict__.setdefault("_photo_cache", {})
+        if link in cache:
+            return cache[link]
+        if not self._trusted(link):
+            return None                                   # never a host the account does not own
+        resp, _ = self._send("GET", link)
+        if resp.status in (404, 410):
+            photo = None
+        elif resp.status != 200:
+            raise self._fail(resp, "read a contact's picture")
+        else:
+            data = resp.body or b""
+            photo = Photo(vcard.sniff_mime(data), data) if 0 < len(data) <= self._PHOTO_MAX else None
+        if len(cache) < 2000:
+            cache[link] = photo
+        return photo
 
     # -- ContactProvider --------------------------------------------------------------
 
@@ -647,7 +694,9 @@ class CardDavProvider:
         self._i[remote_id] = [etag, uid, "c", _sig(self._groups_of(uid))]
         return etag
 
-    def delete(self, remote_id: str, version: str) -> None:
+    def delete(self, remote_id: str, version: str, *, membership: bool = True) -> None:
+        """`membership=False`: the group cards are left to the caller (a parallel `delete_many` edits them once a
+        batch)."""
         self._ensure_book()
         uid = (self._i.get(remote_id) or ["", ""])[1]
         resp, _ = self._send("DELETE", self._url(remote_id), headers={"If-Match": version} if version else {})
@@ -656,7 +705,7 @@ class CardDavProvider:
         if resp.status not in (200, 204, 404):
             raise self._fail(resp, "delete a contact")
         self._i.pop(remote_id, None)
-        if uid and self._use_cards():
+        if membership and uid and self._use_cards():
             try:
                 self._set_membership(uid, [])
             except VersionConflict:
@@ -666,27 +715,123 @@ class CardDavProvider:
                 pass
 
     # -- batches (order 1t 5e) ---------------------------------------------------------------
-    #: CardDAV has no batch write, so a "batch" is its contacts written one after another on the kept
-    #: connection, then their group cards written once each (not once per contact), and the read-back done as
-    #: one addressbook-multiget.
+    #: CardDAV has no batch write, so a "batch" is its contacts written `connections` at a time (one after another
+    #: when that is 1; see `_each`), then their group cards written once each (not once per contact), and the
+    #: read-back done as one addressbook-multiget.
     batch_size = 50
     one_by_one_cost = {"create": 2, "update": 2, "delete": 1}
     batch_cost = {"create": 51, "update": 51, "delete": 50}
 
+    def _each(self, items: list, write: Callable[[Any], Any]) -> list[tuple[str, Any]]:
+        """`write` for every item: `("ok", value)`, `("conflict", None)` or `("error", AppError)` each, in the
+        order of `items`. A failure that is the account's as a whole (`_common.ACCOUNT_WIDE`) is raised.
+
+        With one connection (or one item) the items are written one after another, as they always were. Otherwise
+        the calling thread and `connections - 1` helpers take items from one queue (contact sync that settles, 3a).
+        The first sign of a 429 or 503 - a retry the transport's meter counts, or a write refused with
+        `ERR_PROVIDER_LIMIT` - stops the helpers taking more; once the ones in flight are answered the calling
+        thread writes the rest alone, starting with any contact refused that way (written once more; a second
+        refusal is the account's, as before). Each helper closes its own kept connection when it stops (a
+        `KeepAliveTransport` keeps one per thread). Group cards are never touched here: `write` leaves them to
+        the caller, so no two threads edit the same card."""
+        n = len(items)
+        workers = min(self.connections, n)
+        if workers <= 1:
+            out: list[tuple[str, Any]] = []
+            for item in items:
+                try:
+                    out.append(("ok", write(item)))
+                except VersionConflict:
+                    out.append(("conflict", None))
+                except AppErrorException as exc:
+                    if exc.error.code in _common.ACCOUNT_WIDE:
+                        raise
+                    out.append(("error", exc.error))
+            return out
+
+        self._ensure_book()                                   # discovery once, before any thread needs the book
+        results: list[Optional[tuple[str, Any]]] = [None] * n
+        pending: deque[int] = deque(range(n))
+        lock = threading.Lock()
+        meter = getattr(self._t, "meter", None)
+        retries_at_start = int(getattr(meter, "retries", 0) or 0)
+        state: dict[str, Any] = {"serial": False, "abort": None}
+
+        def slow_down() -> None:
+            if not state["serial"]:
+                state["serial"] = True
+                from app.core.logging import logger  # noqa: PLC0415
+                logger.bind(component=_COMPONENT).info(
+                    "{}: the server asked Leasha to slow down; the rest of this batch goes one at a time",
+                    self._account)
+
+        def take(alone: bool) -> Optional[int]:
+            with lock:
+                if state["abort"] is not None:
+                    return None
+                if not alone:
+                    if meter is not None and int(getattr(meter, "retries", 0) or 0) > retries_at_start:
+                        slow_down()                           # the transport met a 429 or 503 and is waiting it out
+                    if state["serial"]:
+                        return None
+                return pending.popleft() if pending else None
+
+        def work(alone: bool) -> None:
+            while True:
+                i = take(alone)
+                if i is None:
+                    return
+                try:
+                    results[i] = ("ok", write(items[i]))
+                except VersionConflict:
+                    results[i] = ("conflict", None)
+                except AppErrorException as exc:
+                    code = exc.error.code
+                    if code == "ERR_PROVIDER_LIMIT" and not alone:
+                        with lock:
+                            slow_down()
+                            pending.appendleft(i)             # written once more, on one connection
+                        continue
+                    if code in _common.ACCOUNT_WIDE:
+                        with lock:
+                            if state["abort"] is None:
+                                state["abort"] = exc
+                        return
+                    results[i] = ("error", exc.error)
+                except BaseException as exc:                  # noqa: BLE001 - a fault: stop everyone, raise it below
+                    with lock:
+                        if state["abort"] is None:
+                            state["abort"] = exc
+                    return
+
+        def helper() -> None:
+            try:
+                work(False)
+            finally:
+                _common.close_transport(self._t)              # this thread's kept connection, not the caller's
+
+        with ThreadPoolExecutor(max_workers=workers - 1, thread_name_prefix="carddav-write") as pool:
+            for _ in range(workers - 1):
+                pool.submit(helper)
+            work(False)
+        # Every helper has stopped: what is left is written on this thread's connection alone.
+        if state["abort"] is None:
+            work(True)
+        if state["abort"] is not None:
+            raise state["abort"]
+        return [r if r is not None else ("error", None) for r in results]
+
     def _many(self, items: list, write: Callable[[Any], tuple[str, str, str]]) -> list[WriteResult]:
         out: list[WriteResult] = []
         wanted: dict[str, list[str]] = {}
-        for item in items:
-            try:
-                remote_id, version, uid = write(item)
-            except VersionConflict:
+        for item, (kind, value) in zip(items, self._each(items, write)):
+            if kind == "conflict":
                 out.append(WriteResult(conflict=True))
                 continue
-            except AppErrorException as exc:
-                if exc.error.code in _common.ACCOUNT_WIDE:
-                    raise
-                out.append(WriteResult(error=exc.error))
+            if kind == "error":
+                out.append(WriteResult(error=value))
                 continue
+            remote_id, version, uid = value
             card = item if isinstance(item, Card) else item[2]
             wanted[uid] = list(card.groups)
             out.append(WriteResult(ok=True, remote_id=remote_id, version=version))
@@ -717,6 +862,8 @@ class CardDavProvider:
         return self._many(items, write)
 
     def delete_many(self, items: list[tuple[str, str]]) -> list[WriteResult]:
+        if min(self.connections, len(items)) > 1:
+            return self._delete_parallel(items)
         out: list[WriteResult] = []
         for remote_id, version in items:
             try:
@@ -728,6 +875,37 @@ class CardDavProvider:
                 if exc.error.code in _common.ACCOUNT_WIDE:
                     raise
                 out.append(WriteResult(error=exc.error))
+        return out
+
+    def _delete_parallel(self, items: list[tuple[str, str]]) -> list[WriteResult]:
+        """`delete_many` over several connections (3a): the contacts first, then each group card that listed one of
+        them read and written once (a contact deleted one at a time edits its group cards itself, and two threads
+        must never edit the same card). A group card that fails is logged, as in `_many`: the deletes stand."""
+        def write(item: tuple[str, str]) -> str:
+            remote_id, version = item
+            uid = (self._i.get(remote_id) or ["", ""])[1]
+            self.delete(remote_id, version, membership=False)
+            return uid
+
+        out: list[WriteResult] = []
+        gone: dict[str, list[str]] = {}
+        for (remote_id, _version), (kind, value) in zip(items, self._each(items, write)):
+            if kind == "conflict":
+                out.append(WriteResult(conflict=True))
+            elif kind == "error":
+                out.append(WriteResult(error=value))
+            else:
+                if value:
+                    gone[value] = []
+                out.append(WriteResult(ok=True, remote_id=remote_id))
+        if gone and self._use_cards():
+            try:
+                self._set_memberships(gone)                   # in no group at all: out of every card that lists it
+            except (VersionConflict, AppErrorException) as exc:
+                from app.core.logging import logger  # noqa: PLC0415
+                logger.bind(component=_COMPONENT).warning(
+                    "{}: group cards not updated for {} deleted contact(s): {}", self._account, len(gone),
+                    getattr(getattr(exc, "error", None), "code", type(exc).__name__))
         return out
 
     def get_many(self, remote_ids: list[str]) -> dict[str, Optional[RemoteContact]]:

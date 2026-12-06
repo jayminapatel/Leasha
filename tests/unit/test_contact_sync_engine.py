@@ -288,7 +288,9 @@ def test_a_delete_of_a_merged_in_link_with_no_base_goes_through_when_the_account
     assert world.servers[g].live() == {} and out.status == "ok" and out.plan.delete_out == 1
 
 
-def test_a_delete_with_no_base_is_held_and_named_when_the_account_holds_something_leasha_does_not(world):
+def test_a_delete_of_a_contact_edited_at_the_account_since_brings_it_back_and_a_second_delete_goes_through(world):
+    """Rule 3c: nothing changed meanwhile is deleted blind. Until 2026-12-06 the delete was refused on every sync for
+    ever ("Jaymin Jio", nine runs in a row); now the account's edit wins and the run settles it."""
     g = world.account("Google")
     rid = world.servers[g].add(person("Ann", "Lee"))
     world.sync()
@@ -301,7 +303,12 @@ def test_a_delete_with_no_base_is_held_and_named_when_the_account_holds_somethin
     world.hub.delete(cid)
     out = only(world.sync(), g)
     assert len(world.servers[g].live()) == 1               # rule 3c still holds
-    assert out.status == "partial" and out.plan.failed_out == 1   # and the run says so, not "ok"
+    assert out.status == "ok" and out.plan.failed_out == 0 and out.plan.add_in == 1
+    back = [r for r in world.hub.list_rows()]
+    assert len(back) == 1 and world.hub.get_card(back[0].id).get("company") == "Edited At The Account"
+    world.hub.delete(back[0].id)                           # deleted again: what the account holds now
+    again = only(world.sync(), g)
+    assert world.servers[g].live() == {} and again.status == "ok" and again.plan.delete_out == 1
 
 
 def test_the_delete_brake_stops_a_mass_delete_until_allowed(world):
