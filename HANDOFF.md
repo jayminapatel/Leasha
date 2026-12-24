@@ -1,6 +1,6 @@
 # Handoff
 
-**Doc version:** 7.199 · **Updated:** 2026-12-06 · **Applies to:** app v1.2.0
+**Doc version:** 7.200 · **Updated:** 2026-12-25 · **Applies to:** app v1.2.1
 
 Read this first if you are picking the project up cold - a new machine, a new chat, a new
 person, or yourself in three months. It answers: where is it, what works, what is next, and
@@ -69,6 +69,10 @@ could not start at all: `load_settings` refuses before logging exists, so there 
 line, no traceback and no window.
 
 ## 3. Current state
+
+**2026-12-25 - v1.2.1 released (owner: "go ahead merge into main and finish it all off and release on github").** The contact editor only, schema 47 unchanged (PR 121). `app/ui/contacts/fields.py`: `FieldRow._top_room` counts the label at its held width, not its words' width; the value and the street are a `ValueBox`, which wraps and grows but holds one line. Gate: the full local suite on the release commit. **Trap:** the offscreen test font is whatever Qt picks for "Sans Serif", which is the first family by name on the machine (Alef since the rebuild), so a layout test must not assume a font. **Not re-measured for this release:** the performance budget (checklist step 3) and 1.0.0's three owed checks. **Owner still to do:** install the build, let Check the installation say READY, and run the e2e tier (checklist steps 9-10).
+
+**2026-12-25 - the laptop after the Windows reinstall of 18 December.** `D:` survived, but its files still belonged to the old Windows account: git refused the folder and could not read one pack, so 495 older commits looked missing. `takeown` and `icacls` from an administrator PowerShell fixed it (history checked with `git fsck`, all 1,447 commits readable). Inno Setup 6 had to be installed again.
 
 **2026-12-06 - v1.2.0 released (owner: "release", after "after merge push all and release through github").** Gate: the full local suite on `main` before the editor fix's last two test-only changes (2 failures, both fixed - a stale geometry allow-list entry and 7 tests missing `slow` - and those files re-run green, 487 passed). VERSION 1.2.0; every document changed since 1.1.0 applies to 1.2.0; `CHANGELOG.md` [Unreleased] promoted to [1.2.0]. Schema 47 (45 at 1.1.0; migrations 46 and 47 run on first start). **Not re-measured for this release:** the performance budget (checklist step 3) and 1.0.0's three owed checks. **Owner still to do:** install the build, let Check the installation say READY, and run the e2e tier (checklist steps 9-10).
 

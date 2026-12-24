@@ -1,6 +1,6 @@
 # Changelog
 
-**Doc version:** 4.159 · **Updated:** 2026-12-25 · **Applies to:** app v1.2.0
+**Doc version:** 4.160 · **Updated:** 2026-12-25 · **Applies to:** app v1.2.1
 
 All notable changes to this project are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
@@ -17,10 +17,22 @@ versioning follows the scheme in `docs/VERSIONING.md`.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-25
+
+Long contact details always show whole while they are edited.
+
 ### A contact value beside its label has the room it needs (2026-12-25)
 
 - **An email, phone or other detail no longer stays on its label's line when it is too wide for it.** The row counted the label at the width of its words (60 pixels for "work") while the label is held at 96 or more, so a value could be left up to 36 pixels short. The label's held width is what counts now, and a value that does not fit goes to its own line. `tests/unit/test_contact_rows_show_whole.py` checks this from 300 to 560 pixels in whatever font the machine gives.
 - **A value wider than the whole panel wraps onto more lines while it is edited**, instead of running out of sight - a long web address, or the street of an address. The box grows and shrinks as you type. It still holds one line: Enter adds nothing, and a line break in pasted text becomes a space.
+
+Also: three tests measured over 1 s in each of their last three runs are marked `slow`.
+
+### Docs
+
+- `CHANGELOG.md` 4.158 -> 4.160, `HANDOFF.md` 7.199 -> 7.200: this fix, and the laptop after its Windows reinstall.
+- `docs/USER_GUIDE.html`: a long value wraps in the contact editor.
+- Those, `docs/PROJECT_INSTRUCTIONS.md` and `docs/TECHNICAL_REFERENCE.html` apply to app v1.2.1.
 
 ## [1.2.0] - 2026-12-06
 
