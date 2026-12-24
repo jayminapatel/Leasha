@@ -365,6 +365,7 @@ def test_the_busy_bar_actually_moves_under_the_theme(qtbot) -> None:
     assert bar.grab().toImage() != first, "the busy bar is a still picture"
 
 
+@pytest.mark.slow
 def test_a_direct_set_stops_a_glide(qtbot) -> None:
     """The end of a run, a failure and a command-line run all set the bar
     exactly; a slide still under way must not overwrite them a moment later."""
@@ -393,6 +394,7 @@ def test_the_glide_stops_when_the_page_is_hidden(qtbot) -> None:
     assert not bar.gliding() and bar.value() == 90
 
 
+@pytest.mark.slow
 def test_the_glide_stops_when_the_window_is_minimised(qtbot, monkeypatch) -> None:
     """Asserted through `isMinimized`, because the offscreen platform does not
     minimise a real window; the hide event a real minimise sends is covered

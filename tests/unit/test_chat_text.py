@@ -104,6 +104,7 @@ def test_empty_text_snaps_to_nothing():
 _ALPHABET = st.sampled_from(list("abcdefghij  .,!?\n") + ["The", "deposit", "Dr.", "3.5", "1,200"])
 
 
+@pytest.mark.slow
 @settings(max_examples=200, deadline=None)
 @given(pieces=st.lists(_ALPHABET, min_size=1, max_size=60),
        a=st.integers(0, 400), b=st.integers(0, 400),
