@@ -181,7 +181,8 @@ class FieldRow(QWidget):
     def _top_room(self) -> int:
         """The width the value would have on the top line: the row's width less everything else on it."""
         spacing = self._top.spacing()
-        used = sum(w.sizeHint().width() + spacing
+        # A held width counts as held: the label's minimum is wider than its words need (2026-12-25).
+        used = sum(min(max(w.sizeHint().width(), w.minimumWidth()), w.maximumWidth()) + spacing
                    for w in (self.grip, self.glyph, self.label, self.main, self.remove) if not w.isHidden())
         return self.width() - used - spacing
 

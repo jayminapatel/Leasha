@@ -78,6 +78,19 @@ def test_every_value_in_the_editor_shows_whole(qtbot, width):
     assert host.width() <= width, "the rows should fit the panel, not push it wider"
 
 
+def test_a_value_beside_its_label_always_has_the_room_it_needs(qtbot):
+    """The label is held to a minimum width wider than its words need, and the row counted only the words: a
+    value could stay on the label's line up to 36 pixels short (2026-12-25). Holds in any font, at any width."""
+    beside = 0
+    for width in range(300, 561, 10):
+        _host, lists = _editor_rows(qtbot, width)
+        for row in (r for fl in lists for r in fl.rows if r.kind != "address" and r.value_is_beside_label()):
+            beside += 1
+            assert row.value.width() >= row._needs(row.value), (
+                f"{row.value.text()} at {width}px: {row.value.width()} wide, needs {row._needs(row.value)}")
+    assert beside, "no value sat beside its label at any width, so nothing was checked"
+
+
 def test_a_value_sits_beside_its_label_while_it_fits_and_under_it_when_it_does_not(qtbot):
     _host, lists = _editor_rows(qtbot, 420)
     phone, url = lists[1].rows[0], lists[3].rows[0]
