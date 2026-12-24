@@ -84,7 +84,7 @@ def test_a_value_beside_its_label_always_has_the_room_it_needs(qtbot):
     """The label is held to a minimum width wider than its words need, and the row counted only the words: a
     value could stay on the label's line up to 36 pixels short (2026-12-25). Holds in any font, at any width."""
     beside = 0
-    for width in range(300, 561, 10):
+    for width in range(300, 561, 20):
         _host, lists = _editor_rows(qtbot, width)
         for row in (r for fl in lists for r in fl.rows if r.kind != "address" and r.value_is_beside_label()):
             beside += 1

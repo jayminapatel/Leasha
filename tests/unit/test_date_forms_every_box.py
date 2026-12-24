@@ -199,6 +199,7 @@ def _table_names(table) -> set[str]:
 
 # --- Search ------------------------------------------------------------------
 
+@pytest.mark.slow
 def test_search_box_applies_between_and_a_date_range(qapp, qtbot, engine):
     from app.ui.search_view import SearchView
 

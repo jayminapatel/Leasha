@@ -26,7 +26,7 @@ Long contact details always show whole while they are edited.
 - **An email, phone or other detail no longer stays on its label's line when it is too wide for it.** The row counted the label at the width of its words (60 pixels for "work") while the label is held at 96 or more, so a value could be left up to 36 pixels short. The label's held width is what counts now, and a value that does not fit goes to its own line. `tests/unit/test_contact_rows_show_whole.py` checks this from 300 to 560 pixels in whatever font the machine gives.
 - **A value wider than the whole panel wraps onto more lines while it is edited**, instead of running out of sight - a long web address, or the street of an address. The box grows and shrinks as you type. It still holds one line: Enter adds nothing, and a line break in pasted text becomes a space.
 
-Also: three tests measured over 1 s in each of their last three runs are marked `slow`, and the face-grouping speed test is marked `timing`, so its 5 s limit is measured on a quiet machine (2.2-2.7 s alone, 6.2 s beside three other test processes).
+Also: five tests measured over 1 s in each of their last three runs are marked `slow`, and the face-grouping speed test is marked `timing`, so its 5 s limit is measured on a quiet machine (2.2-2.7 s alone, 6.2 s beside three other test processes).
 
 ### Docs
 
