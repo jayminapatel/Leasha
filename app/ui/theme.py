@@ -251,12 +251,12 @@ QLabel, QCheckBox, QRadioButton {{ background: transparent; }}
    in Settings 15px beside 13px labels, drop-downs and number fields - and
    larger than the chat message box, a QPlainTextEdit at 13px. `#searchBox`
    below carries the large size itself. */
-QLineEdit {{
+QLineEdit, #contactValue {{
     background: {surface}; border: 1px solid {border}; border-radius: {radius_input};
     padding: 7px 10px; font-size: {body}; selection-background-color: {accent};
     selection-color: {selection_text};
 }}
-QLineEdit:hover {{ border-color: {border_strong}; }}
+QLineEdit:hover, #contactValue:hover {{ border-color: {border_strong}; }}
 /* Selected text in every text view reads as dark-on-tint, the way the search
    box's drop-down does. Left to the system it was Windows' selection blue
    behind black text, which nobody could read (2026-10-08). */
@@ -288,8 +288,8 @@ QTextEdit, QPlainTextEdit, QTextBrowser {{
    (`widgets/paint_kit.py`). Where a control's resting border is 1px or none,
    its focus rule takes the difference off the padding, so focus never moves
    the words inside it. */
-QLineEdit:focus {{ border: {focus_width} solid {focus_ring}; padding: 6px 9px; }}
-QLineEdit:disabled {{ background: {surface_alt}; color: {text_faint}; }}
+QLineEdit:focus, #contactValue:focus {{ border: {focus_width} solid {focus_ring}; padding: 6px 9px; }}
+QLineEdit:disabled, #contactValue:disabled {{ background: {surface_alt}; color: {text_faint}; }}
 
 /* QListView is named explicitly. The results list stopped being a
    QListWidget when rows became data rather than widgets, and this rule was

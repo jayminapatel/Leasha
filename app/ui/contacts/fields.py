@@ -15,9 +15,9 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, Signal
-from PySide6.QtGui import QDrag
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy,
-                             QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtGui import QDrag, QTextOption
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+                             QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from app.contacts.card import Field
 from app.ui.contacts.logic import KIND_INFO, LABELS, label_icon
@@ -26,7 +26,7 @@ from app.ui.theme import SPACE_XS, theme_colours
 from app.ui.widgets.region_box import CountryBox
 from app.ui.widgets.icons import icon
 
-__all__ = ["FieldRow", "FieldList", "Grip", "ADDRESS_PARTS"]
+__all__ = ["FieldRow", "FieldList", "Grip", "ValueBox", "ADDRESS_PARTS"]
 
 ADDRESS_PARTS = (("street", "Street"), ("city", "Town or city"), ("region", "County or state"),
                  ("postcode", "Postcode"), ("country", "Country"))
@@ -78,6 +78,54 @@ class Grip(QToolButton):
         super().keyPressEvent(event)
 
 
+class ValueBox(QPlainTextEdit):
+    """A one-line value that wraps onto more lines when it is wider than its box, so all of it shows
+    (2026-12-25). It still holds one line: Enter adds nothing and a pasted line break becomes a space.
+    `text` and `setText` are a line edit's, so a row reads every box the same way."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("contactValue")                # styled as a line edit in `theme`
+        self.setTabChangesFocus(True)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.document().setDocumentMargin(0)
+        self.textChanged.connect(self._fit)
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, text: str) -> None:                           # noqa: N802
+        self.setPlainText(" ".join(text.splitlines()))
+        self._fit()                                       # a row loads with its signals blocked
+
+    def words_height(self) -> int:
+        """The height of the text as it is wrapped now."""
+        return round(self.blockBoundingRect(self.document().firstBlock()).height()
+                     + 2 * self.document().documentMargin())
+
+    def _fit(self) -> None:
+        wanted = self.words_height() + self.height() - self.viewport().height()
+        if wanted != self.height() or self.minimumHeight() != wanted:
+            self.setFixedHeight(wanted)
+        self.verticalScrollBar().setValue(0)              # typing past the edge scrolled the first line away
+
+    def resizeEvent(self, event) -> None:                           # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
+
+    def keyPressEvent(self, event) -> None:                         # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+
+    def insertFromMimeData(self, source) -> None:                   # noqa: N802
+        self.insertPlainText(" ".join(source.text().splitlines()))
+
+
 class FieldRow(QWidget):
     changed = Signal()
     remove_requested = Signal(object)
@@ -122,12 +170,12 @@ class FieldRow(QWidget):
         self.remove = tool_button("x", f"Remove this {one}", f"Remove this {one} from the contact")
         self.remove.clicked.connect(lambda: self.remove_requested.emit(self))
         self.parts: dict[str, QWidget] = {}
-        self.value = QLineEdit()
+        self.value = ValueBox()
         self.value.setPlaceholderText(hint)
         self.value.setAccessibleName(f"{heading} value")
         self.value.setToolTip(f"The {one}")
         self.value.textChanged.connect(self._edited)
-        self.value.textChanged.connect(lambda _t: self._place())
+        self.value.textChanged.connect(self._place)
         # The value always shows whole (owner, 2026-12-06): beside its label while it fits, and on a line of its
         # own under the label when it does not - a number or an address cut to its last four characters is no use.
         row = QHBoxLayout()
@@ -162,12 +210,12 @@ class FieldRow(QWidget):
             grid.setHorizontalSpacing(SPACE_XS)
             grid.setVerticalSpacing(SPACE_XS)
             for key, words in ADDRESS_PARTS:
-                edit = CountryBox() if key == "country" else QLineEdit()
+                edit = CountryBox() if key == "country" else ValueBox() if key == "street" else QLineEdit()
                 edit.setPlaceholderText(words)
                 edit.setAccessibleName(f"Address {words.lower()}")
                 edit.setToolTip(words)
                 edit.textChanged.connect(self._part_edited)
-                edit.textChanged.connect(lambda _t: self._place())
+                edit.textChanged.connect(lambda *_a: self._place())
                 self.parts[key] = edit
             self._grid = grid
             outer.addLayout(grid)
@@ -181,7 +229,8 @@ class FieldRow(QWidget):
     def _top_room(self) -> int:
         """The width the value would have on the top line: the row's width less everything else on it."""
         spacing = self._top.spacing()
-        used = sum(w.sizeHint().width() + spacing
+        # A held width counts as held: the label's minimum is wider than its words need (2026-12-25).
+        used = sum(min(max(w.sizeHint().width(), w.minimumWidth()), w.maximumWidth()) + spacing
                    for w in (self.grip, self.glyph, self.label, self.main, self.remove) if not w.isHidden())
         return self.width() - used - spacing
 

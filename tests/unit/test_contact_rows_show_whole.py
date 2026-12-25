@@ -19,7 +19,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QToolButton, QVBoxLayout, QWidget
 
 from app.contacts.card import Card, Field
-from app.ui.contacts.fields import FieldList
+from app.ui.contacts.fields import FieldList, ValueBox
 from app.ui.contacts.reader import ZWSP, ContactReader, WholeValue, breakable
 
 FIELDS = [Field("email", "jayminpatel.personal@example.com", "home", primary=True),
@@ -51,7 +51,9 @@ def _editor_rows(qtbot, width: int) -> tuple[QWidget, list[FieldList]]:
     return host, lists
 
 
-def _shows_whole(edit: QLineEdit) -> bool:
+def _shows_whole(edit: QLineEdit | ValueBox) -> bool:
+    if isinstance(edit, ValueBox):                       # it wraps, so its height is what has to be enough
+        return edit.words_height() <= edit.viewport().height() and edit.verticalScrollBar().value() == 0
     return edit.fontMetrics().horizontalAdvance(edit.text()) + 12 <= edit.width()
 
 
@@ -71,11 +73,24 @@ def test_the_default_marker_is_an_icon_and_still_says_which_in_words(qtbot):
 def test_every_value_in_the_editor_shows_whole(qtbot, width):
     host, lists = _editor_rows(qtbot, width)
     held = [e for fl in lists for r in fl.rows for e in [r.value, *r.parts.values()]
-            if isinstance(e, QLineEdit) and e.text() and e.isVisible()]
+            if isinstance(e, (QLineEdit, ValueBox)) and e.text() and e.isVisible()]
     assert len(held) == 9
     cut = [(e.text(), e.width()) for e in held if not _shows_whole(e)]
     assert not cut, f"cut at {width}px: {cut}"
     assert host.width() <= width, "the rows should fit the panel, not push it wider"
+
+
+def test_a_value_beside_its_label_always_has_the_room_it_needs(qtbot):
+    """The label is held to a minimum width wider than its words need, and the row counted only the words: a
+    value could stay on the label's line up to 36 pixels short (2026-12-25). Holds in any font, at any width."""
+    beside = 0
+    for width in range(300, 561, 20):
+        _host, lists = _editor_rows(qtbot, width)
+        for row in (r for fl in lists for r in fl.rows if r.kind != "address" and r.value_is_beside_label()):
+            beside += 1
+            assert row.value.width() >= row._needs(row.value), (
+                f"{row.value.text()} at {width}px: {row.value.width()} wide, needs {row._needs(row.value)}")
+    assert beside, "no value sat beside its label at any width, so nothing was checked"
 
 
 def test_a_value_sits_beside_its_label_while_it_fits_and_under_it_when_it_does_not(qtbot):
@@ -89,6 +104,26 @@ def test_a_value_sits_beside_its_label_while_it_fits_and_under_it_when_it_does_n
     phone.value.setText("+44 7911 123456")
     QApplication.processEvents()
     assert phone.value_is_beside_label()
+
+
+def test_a_value_wider_than_the_panel_wraps_and_still_holds_one_line(qtbot):
+    _host, lists = _editor_rows(qtbot, 300)
+    box = lists[3].rows[0].value
+    one_line = lists[1].rows[0].value.height()
+    long = "https://www.consulting-firm.example/people/" + "jaymin-patel-" * 12
+    box.setText(long)
+    QApplication.processEvents()
+    assert box.height() > one_line and _shows_whole(box) and box.text() == long
+    box.setText("short.example")
+    QApplication.processEvents()
+    assert box.height() == one_line, "the box should come back to one line"
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    assert box.text() == "short.example", "Enter should not start a second line"
+    QApplication.clipboard().setText("one\r\ntwo\n")
+    box.selectAll()
+    box.paste()
+    assert box.text() == "one two"
+    assert lists[3].rows[0].to_field().value == "one two"
 
 
 def test_an_address_is_two_boxes_to_a_line_when_wide_and_one_when_narrow(qtbot):

@@ -371,6 +371,7 @@ def test_company_from_a_work_email_skips_free_mail_and_filled_companies(world, q
     assert world.hub.get_card(a).get("company") == ""
 
 
+@pytest.mark.slow
 def test_finders_list_and_the_bin_is_one_undo(world, qtbot):
     ghost = world.hub.create(Card(fields=[Field("note-ish", "x")]))
     named = world.add("Only", "Name")
